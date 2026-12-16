@@ -1,6 +1,0 @@
-{
-  "name": "AVITTA",
-  "description": "AVITTA — Sua decisão. Sua ação. Aplicativo web progressivo para cumprir compromissos com lembretes, modo disciplina e evidências locais.",
-  "requestFramePermissions": ["camera"],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
