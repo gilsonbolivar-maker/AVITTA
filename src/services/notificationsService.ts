@@ -4,14 +4,37 @@ import type { AppSettings, ResolvedOccurrence } from '../types/avitta';
 
 export type PermissionVisualState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
+export type ReminderKind = '10min_before' | 'due_now';
+
 export interface ActiveReminderAlert {
-  key: string; // `${occ.id}_${kind}`
+  key: string; // `${occ.id}@${scheduleVersion}_${kind}`
+  scheduleVersion: string;
   occurrenceId: string;
   title: string;
   scheduledTime: string;
   scheduledDate: string;
-  kind: '10min_before' | 'due_now';
+  kind: ReminderKind;
   triggeredAt: number;
+}
+
+export function getOccurrenceScheduleVersion(occ: {
+  scheduledDate: string;
+  scheduledTime: string;
+  rescheduleCount: number;
+}): string {
+  return `${occ.scheduledDate}_${occ.scheduledTime}_v${occ.rescheduleCount}`;
+}
+
+export function makeReminderKey(
+  occ: {
+    id: string;
+    scheduledDate: string;
+    scheduledTime: string;
+    rescheduleCount: number;
+  },
+  kind: ReminderKind
+): string {
+  return `${occ.id}@${getOccurrenceScheduleVersion(occ)}_${kind}`;
 }
 
 export function getNotificationPermissionState(): PermissionVisualState {
@@ -74,13 +97,15 @@ export function evaluateActiveReminders(
 
     const scheduledTs = getScheduledTimestamp(occ.scheduledDate, occ.scheduledTime);
     const leadTs = scheduledTs - DISCIPLINE_CONFIG.REMINDER_LEAD_MINUTES * 60_000;
+    const scheduleVersion = getOccurrenceScheduleVersion(occ);
 
     // 1. No horário (ou vencido)
     if (settings.reminderAtTimeGlobal && occ.reminderAtTime && nowMs >= scheduledTs) {
-      const key = `${occ.id}_due_now`;
+      const key = makeReminderKey(occ, 'due_now');
       if (!dismissedKeys.has(key)) {
         alerts.push({
           key,
+          scheduleVersion,
           occurrenceId: occ.id,
           title: occ.title,
           scheduledTime: occ.scheduledTime,
@@ -99,10 +124,11 @@ export function evaluateActiveReminders(
       nowMs >= leadTs &&
       nowMs < scheduledTs
     ) {
-      const key = `${occ.id}_10min_before`;
+      const key = makeReminderKey(occ, '10min_before');
       if (!dismissedKeys.has(key)) {
         alerts.push({
           key,
+          scheduleVersion,
           occurrenceId: occ.id,
           title: occ.title,
           scheduledTime: occ.scheduledTime,

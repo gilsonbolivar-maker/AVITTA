@@ -40,7 +40,9 @@ export const HojeView: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [reschedulingOcc, setReschedulingOcc] =
     useState<ResolvedOccurrence | null>(null);
-  const [blockedHintMap, setBlockedHintMap] = useState<Record<string, string[]>>({});
+  const [blockedHintMap, setBlockedHintMap] = useState<
+    Record<string, { isPersistenceError: boolean; messages: string[] }>
+  >({});
   const [completingId, setCompletingId] = useState<string | null>(null);
 
   const dateLabel = useMemo(() => formatDateLongBR(new Date(nowMs)), [nowMs]);
@@ -77,7 +79,10 @@ export const HojeView: React.FC = () => {
     if (!validation.valid) {
       setBlockedHintMap((prev) => ({
         ...prev,
-        [occ.id]: validation.missingReasons,
+        [occ.id]: {
+          isPersistenceError: false,
+          messages: validation.missingReasons,
+        },
       }));
       return;
     }
@@ -85,10 +90,22 @@ export const HojeView: React.FC = () => {
     setCompletingId(occ.id);
     try {
       const res = await confirmCompletion(occ);
-      if (!res.ok && res.missingReasons) {
+      if (!res.ok) {
+        const hasValidation = Boolean(
+          res.missingReasons && res.missingReasons.length > 0
+        );
+        const messages = hasValidation
+          ? res.missingReasons!
+          : [
+              res.error ??
+                'Falha ao gravar a conclusão no armazenamento local. Tente novamente.',
+            ];
         setBlockedHintMap((prev) => ({
           ...prev,
-          [occ.id]: res.missingReasons!,
+          [occ.id]: {
+            isPersistenceError: !hasValidation,
+            messages,
+          },
         }));
       } else {
         setBlockedHintMap((prev) => {
@@ -209,33 +226,52 @@ export const HojeView: React.FC = () => {
           </div>
         </div>
 
-        {missingHints && missingHints.length > 0 && !isCompleted && (
+        {missingHints && missingHints.messages.length > 0 && !isCompleted && (
           <div
             role="alert"
-            className="rounded-xl bg-[#22252B] border border-amber-400/50 p-3 space-y-2 text-xs text-amber-200"
+            className={`rounded-xl bg-[#22252B] border p-3 space-y-2 text-xs ${
+              missingHints.isPersistenceError
+                ? 'border-red-400/50 text-red-200'
+                : 'border-amber-400/50 text-amber-200'
+            }`}
           >
             <div className="flex items-start gap-2">
               <AlertCircle
-                className="w-4 h-4 shrink-0 mt-0.5 text-amber-300"
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  missingHints.isPersistenceError ? 'text-red-300' : 'text-amber-300'
+                }`}
                 aria-hidden="true"
               />
               <div className="space-y-1">
                 <p className="font-semibold text-white">
-                  O checklist não pode concluir sem evidência completa:
+                  {missingHints.isPersistenceError
+                    ? 'Não foi possível gravar a conclusão:'
+                    : 'O checklist não pode concluir sem evidência completa:'}
                 </p>
-                {missingHints.map((h) => (
+                {missingHints.messages.map((h) => (
                   <p key={h}>• {h}</p>
                 ))}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setOverlay({ type: 'execucao', occurrenceId: occ.id })}
-              className="min-h-[44px] w-full rounded-xl bg-[#D7FF3F] text-[#111111] font-bold text-xs flex items-center justify-center gap-1.5"
-            >
-              <Play className="w-4 h-4" aria-hidden="true" />
-              Abrir Execução e registrar evidência
-            </button>
+            {missingHints.isPersistenceError ? (
+              <button
+                type="button"
+                disabled={completingId === occ.id}
+                onClick={() => void handleChecklistToggle(occ)}
+                className="min-h-[44px] w-full rounded-xl bg-[#D7FF3F] text-[#111111] font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                Tentar concluir novamente
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setOverlay({ type: 'execucao', occurrenceId: occ.id })}
+                className="min-h-[44px] w-full rounded-xl bg-[#D7FF3F] text-[#111111] font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Play className="w-4 h-4" aria-hidden="true" />
+                Abrir Execução e registrar evidência
+              </button>
+            )}
           </div>
         )}
 

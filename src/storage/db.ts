@@ -21,12 +21,33 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let customIdbFactory: IDBFactory | null = null;
+
+export function setIndexedDbFactoryForTest(factory: IDBFactory | null): void {
+  customIdbFactory = factory;
+  dbPromise = null;
+}
+
+function getIdbFactory(): IDBFactory {
+  const factory = customIdbFactory ?? globalThis.indexedDB;
+  if (!factory) {
+    throw new Error('IndexedDB não está disponível neste ambiente.');
+  }
+  return factory;
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    let request: IDBOpenDBRequest;
+    try {
+      request = getIdbFactory().open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      dbPromise = null;
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
 
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -69,16 +90,22 @@ export class StorageQuotaError extends Error {
   }
 }
 
-function handleIdbError(err: unknown): never {
+function toPersistenceError(err: unknown, fallback: string): Error {
+  if (err instanceof StorageQuotaError) return err;
   if (
-    err instanceof DOMException &&
-    (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014)
+    err &&
+    typeof err === 'object' &&
+    'name' in err &&
+    ((err as { name?: string }).name === 'QuotaExceededError' ||
+      (err as { code?: number }).code === 22 ||
+      (err as { code?: number }).code === 1014)
   ) {
-    throw new StorageQuotaError(
-      'Sem espaço suficiente no navegador para salvar esta foto. Libere espaço em Configurações ou no dispositivo.'
+    return new StorageQuotaError(
+      'Sem espaço suficiente no navegador para salvar esta operação. Libere espaço em Configurações ou no dispositivo.'
     );
   }
-  throw err instanceof Error ? err : new Error(String(err));
+  if (err instanceof Error) return err;
+  return new Error(err ? String(err) : fallback);
 }
 
 async function getAllFromStore<T>(storeName: string): Promise<T[]> {
@@ -87,8 +114,14 @@ async function getAllFromStore<T>(storeName: string): Promise<T[]> {
     const tx = db.transaction(storeName, 'readonly');
     const store = tx.objectStore(storeName);
     const req = store.getAll();
-    req.onsuccess = () => resolve((req.result as T[]) ?? []);
-    req.onerror = () => reject(req.error);
+    let result: T[] = [];
+    req.onsuccess = () => {
+      result = (req.result as T[]) ?? [];
+    };
+    req.onerror = () => reject(toPersistenceError(req.error, 'Erro ao ler dados locais.'));
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(toPersistenceError(tx.error, 'Erro na transação de leitura.'));
+    tx.onabort = () => reject(toPersistenceError(tx.error, 'Leitura local abortada.'));
   });
 }
 
@@ -98,44 +131,96 @@ async function getFromStore<T>(storeName: string, key: string): Promise<T | unde
     const tx = db.transaction(storeName, 'readonly');
     const store = tx.objectStore(storeName);
     const req = store.get(key);
-    req.onsuccess = () => resolve(req.result as T | undefined);
-    req.onerror = () => reject(req.error);
+    let result: T | undefined;
+    req.onsuccess = () => {
+      result = req.result as T | undefined;
+    };
+    req.onerror = () => reject(toPersistenceError(req.error, 'Erro ao ler registro local.'));
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(toPersistenceError(tx.error, 'Erro na transação de leitura.'));
+    tx.onabort = () => reject(toPersistenceError(tx.error, 'Leitura local abortada.'));
   });
 }
 
-async function putInStore<T>(storeName: string, value: T): Promise<void> {
+async function runWriteTransaction(
+  storeNames: string[],
+  executor: (stores: Record<string, IDBObjectStore>, tx: IDBTransaction) => void
+): Promise<void> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    const req = store.put(value);
-    req.onsuccess = () => resolve();
-    req.onerror = () => {
-      try {
-        handleIdbError(req.error);
-      } catch (e) {
-        reject(e);
-      }
+    let settled = false;
+    const fail = (err: unknown, fallback: string) => {
+      if (settled) return;
+      settled = true;
+      reject(toPersistenceError(err, fallback));
     };
-    tx.onabort = () => {
-      try {
-        handleIdbError(tx.error);
-      } catch (e) {
-        reject(e);
-      }
+
+    const tx = db.transaction(storeNames, 'readwrite');
+    const stores: Record<string, IDBObjectStore> = {};
+    for (const name of storeNames) {
+      stores[name] = tx.objectStore(name);
+    }
+
+    tx.oncomplete = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
     };
+    tx.onerror = () => fail(tx.error, 'Falha ao confirmar transação local.');
+    tx.onabort = () => fail(tx.error, 'Transação local cancelada antes da gravação.');
+
+    try {
+      executor(stores, tx);
+    } catch (err) {
+      try {
+        tx.abort();
+      } catch {
+        // ignore abort failure if already aborted
+      }
+      fail(err, 'Erro ao preparar gravação local.');
+    }
+  });
+}
+
+function attachRequestFailure(req: IDBRequest, tx: IDBTransaction): void {
+  req.onerror = () => {
+    try {
+      tx.abort();
+    } catch {
+      // ignore if already aborting
+    }
+  };
+}
+
+async function putInStore<T>(storeName: string, value: T): Promise<void> {
+  return runWriteTransaction([storeName], (stores, tx) => {
+    const req = stores[storeName].put(value);
+    attachRequestFailure(req, tx);
   });
 }
 
 async function deleteFromStore(storeName: string, key: string): Promise<void> {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    const req = store.delete(key);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+  return runWriteTransaction([storeName], (stores, tx) => {
+    const req = stores[storeName].delete(key);
+    attachRequestFailure(req, tx);
   });
+}
+
+export interface OccurrenceEventsAtomicInput {
+  occurrence: OccurrenceRecord;
+  events: HistoryEvent[];
+  newPhoto?: PhotoRecord;
+  deletePhotoIds?: string[];
+}
+
+export interface SeriesMutationAtomicInput {
+  saveSeries?: RoutineSeries[];
+  deleteSeriesIds?: string[];
+  saveOccurrences?: OccurrenceRecord[];
+  deleteOccurrenceIds?: string[];
+  updatePhotos?: PhotoRecord[];
+  deletePhotoIds?: string[];
+  events?: HistoryEvent[];
 }
 
 export const avittaDb = {
@@ -201,6 +286,69 @@ export const avittaDb = {
     await putInStore('settings', settings);
   },
 
+  async commitOccurrenceAndEventsAtomic(
+    input: OccurrenceEventsAtomicInput
+  ): Promise<void> {
+    const storesNeeded = ['occurrences', 'events'];
+    if (input.newPhoto || (input.deletePhotoIds && input.deletePhotoIds.length > 0)) {
+      storesNeeded.push('photos');
+    }
+
+    await runWriteTransaction(storesNeeded, (stores, tx) => {
+      if (input.newPhoto) {
+        attachRequestFailure(stores.photos.put(input.newPhoto), tx);
+      }
+      attachRequestFailure(stores.occurrences.put(input.occurrence), tx);
+      for (const evt of input.events) {
+        attachRequestFailure(stores.events.put(evt), tx);
+      }
+      if (input.deletePhotoIds) {
+        for (const pid of input.deletePhotoIds) {
+          if (pid && pid !== input.newPhoto?.id) {
+            attachRequestFailure(stores.photos.delete(pid), tx);
+          }
+        }
+      }
+    });
+  },
+
+  async commitSeriesMutationAtomic(input: SeriesMutationAtomicInput): Promise<void> {
+    const storeSet = new Set<string>();
+    if (input.saveSeries?.length || input.deleteSeriesIds?.length) storeSet.add('series');
+    if (input.saveOccurrences?.length || input.deleteOccurrenceIds?.length) {
+      storeSet.add('occurrences');
+    }
+    if (input.updatePhotos?.length || input.deletePhotoIds?.length) storeSet.add('photos');
+    if (input.events?.length) storeSet.add('events');
+
+    const storeNames = Array.from(storeSet);
+    if (storeNames.length === 0) return;
+
+    await runWriteTransaction(storeNames, (stores, tx) => {
+      for (const s of input.saveSeries ?? []) {
+        attachRequestFailure(stores.series.put(s), tx);
+      }
+      for (const sid of input.deleteSeriesIds ?? []) {
+        attachRequestFailure(stores.series.delete(sid), tx);
+      }
+      for (const occ of input.saveOccurrences ?? []) {
+        attachRequestFailure(stores.occurrences.put(occ), tx);
+      }
+      for (const oid of input.deleteOccurrenceIds ?? []) {
+        attachRequestFailure(stores.occurrences.delete(oid), tx);
+      }
+      for (const photo of input.updatePhotos ?? []) {
+        attachRequestFailure(stores.photos.put(photo), tx);
+      }
+      for (const pid of input.deletePhotoIds ?? []) {
+        attachRequestFailure(stores.photos.delete(pid), tx);
+      }
+      for (const evt of input.events ?? []) {
+        attachRequestFailure(stores.events.put(evt), tx);
+      }
+    });
+  },
+
   async removeExampleData(): Promise<void> {
     const [series, occurrences, events] = await Promise.all([
       getAllFromStore<RoutineSeries>('series'),
@@ -209,34 +357,38 @@ export const avittaDb = {
     ]);
 
     const exampleSeriesIds = new Set(series.filter((s) => s.isExample).map((s) => s.id));
-    for (const s of series) {
-      if (s.isExample) await deleteFromStore('series', s.id);
-    }
+    const deleteSeriesIds = series.filter((s) => s.isExample).map((s) => s.id);
+    const deleteOccurrenceIds: string[] = [];
+    const deletePhotoIds: string[] = [];
     for (const o of occurrences) {
       if (o.isExample || exampleSeriesIds.has(o.seriesId)) {
-        if (o.evidence?.photoId) await deleteFromStore('photos', o.evidence.photoId);
-        if (o.evidenceDraft?.photoId) await deleteFromStore('photos', o.evidenceDraft.photoId);
-        await deleteFromStore('occurrences', o.id);
+        if (o.evidence?.photoId) deletePhotoIds.push(o.evidence.photoId);
+        if (o.evidenceDraft?.photoId) deletePhotoIds.push(o.evidenceDraft.photoId);
+        deleteOccurrenceIds.push(o.id);
       }
     }
-    for (const e of events) {
-      if (e.isExample || exampleSeriesIds.has(e.seriesId)) {
-        await deleteFromStore('events', e.id);
+    const deleteEventIds = events
+      .filter((e) => e.isExample || exampleSeriesIds.has(e.seriesId))
+      .map((e) => e.id);
+
+    const storeNames = ['series', 'occurrences', 'photos', 'events'];
+    await runWriteTransaction(storeNames, (stores, tx) => {
+      for (const id of deleteSeriesIds) attachRequestFailure(stores.series.delete(id), tx);
+      for (const id of deleteOccurrenceIds) {
+        attachRequestFailure(stores.occurrences.delete(id), tx);
       }
-    }
+      for (const id of deletePhotoIds) attachRequestFailure(stores.photos.delete(id), tx);
+      for (const id of deleteEventIds) attachRequestFailure(stores.events.delete(id), tx);
+    });
   },
 
   async clearAllLocalData(): Promise<void> {
-    const db = await openDatabase();
     const storeNames = ['series', 'occurrences', 'photos', 'events', 'settings'];
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(storeNames, 'readwrite');
+    await runWriteTransaction(storeNames, (stores, tx) => {
       for (const name of storeNames) {
-        tx.objectStore(name).clear();
+        attachRequestFailure(stores[name].clear(), tx);
       }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      attachRequestFailure(stores.settings.put({ ...DEFAULT_SETTINGS }), tx);
     });
-    await putInStore('settings', { ...DEFAULT_SETTINGS });
   },
 };

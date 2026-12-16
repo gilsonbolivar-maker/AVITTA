@@ -33,13 +33,13 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     startOrResumeTimer,
     pauseTimer,
     saveDraftEvidence,
-    removeDraftPhoto,
     confirmCompletion,
   } = useAvitta();
 
   const occ = getOccurrenceById(occurrenceId);
   const [note, setNote] = useState(occ?.evidenceDraft?.note ?? occ?.evidence?.note ?? '');
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [isRetakingPhoto, setIsRetakingPhoto] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
@@ -122,7 +122,7 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     setGeneralError(null);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraError(
-        'Câmera direta indisponível neste navegador. Use o botão "Câmera do aparelho / arquivo" abaixo.'
+        'Câmera direta indisponível neste navegador. Use o botão "Câmera do aparelho / foto" abaixo.'
       );
       return;
     }
@@ -144,11 +144,11 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
       const name = err instanceof DOMException ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setCameraError(
-          'Permissão de câmera negada. Seu rascunho e cronômetro foram preservados. Libere a câmera nas configurações do navegador, tente novamente ou reagende.'
+          'Permissão de câmera negada. Sua foto anterior (se houver), rascunho e cronômetro foram preservados.'
         );
       } else {
         setCameraError(
-          'Não foi possível iniciar a câmera ao vivo. Seu rascunho foi preservado — tente novamente ou use a câmera do sistema.'
+          'Não foi possível iniciar a câmera ao vivo. Seus dados foram preservados — tente novamente ou use a câmera do sistema.'
         );
       }
     }
@@ -161,13 +161,15 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     setValidationErrors([]);
     try {
       const { blob, mimeType } = await compressImageToBlob(videoRef.current);
+      // Only replaces old photo atomically AFTER compression and IndexedDB commit succeed
       await saveDraftEvidence(occ, { photoBlob: blob, photoMimeType: mimeType, note });
+      setIsRetakingPhoto(false);
       stopCameraStream();
     } catch (err) {
       setCameraError(
         err instanceof Error
-          ? err.message
-          : 'Falha ao gravar a foto localmente. Rascunho preservado.'
+          ? `${err.message} A foto anterior e o rascunho foram preservados.`
+          : 'Falha ao gravar a nova foto localmente. A foto anterior foi preservada.'
       );
     } finally {
       setSavingPhoto(false);
@@ -184,12 +186,13 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     try {
       const { blob, mimeType } = await compressImageToBlob(file);
       await saveDraftEvidence(occ, { photoBlob: blob, photoMimeType: mimeType, note });
+      setIsRetakingPhoto(false);
       stopCameraStream();
     } catch (err) {
       setCameraError(
         err instanceof Error
-          ? err.message
-          : 'Erro ao processar ou salvar a foto no dispositivo.'
+          ? `${err.message} A foto anterior e o rascunho foram preservados.`
+          : 'Erro ao processar ou salvar a foto no dispositivo. A foto anterior foi preservada.'
       );
     } finally {
       setSavingPhoto(false);
@@ -199,15 +202,28 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
   const handleNoteChange = (val: string) => {
     setNote(val);
     setValidationErrors([]);
+    setGeneralError(null);
   };
 
   const handleNoteBlur = async () => {
-    await saveDraftEvidence(occ, { note });
+    try {
+      await saveDraftEvidence(occ, { note });
+    } catch {
+      // Preserve in-memory note even if local storage temporarily fails
+    }
   };
 
-  const handleRetakePhoto = async () => {
-    await removeDraftPhoto(occ);
-    setPhotoUrl(null);
+  const handleStartRetake = () => {
+    // Non-destructive: preserve existing photoId & PhotoRecord until replacement succeeds
+    setCameraError(null);
+    setGeneralError(null);
+    setIsRetakingPhoto(true);
+  };
+
+  const handleCancelRetake = () => {
+    stopCameraStream();
+    setCameraError(null);
+    setIsRetakingPhoto(false);
   };
 
   const handleConfirm = async () => {
@@ -216,13 +232,27 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     setValidationErrors([]);
     setGeneralError(null);
     try {
-      await saveDraftEvidence(occ, { note });
+      // Save note draft first if changed, preserving draft on failure
+      try {
+        await saveDraftEvidence(occ, { note });
+      } catch (err) {
+        setGeneralError(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao gravar o rascunho localmente. Tente novamente.'
+        );
+        return;
+      }
+
       const res = await confirmCompletion(occ, { note });
       if (!res.ok) {
         if (res.missingReasons && res.missingReasons.length > 0) {
           setValidationErrors(res.missingReasons);
         } else {
-          setGeneralError(res.error ?? 'Não foi possível concluir a atividade.');
+          setGeneralError(
+            res.error ??
+              'Não foi possível confirmar a gravação no banco local. Seu rascunho foi preservado.'
+          );
         }
         return;
       }
@@ -233,16 +263,18 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
     }
   };
 
+  const handleBack = () => {
+    void saveDraftEvidence(occ, { note }).catch(() => {});
+    stopCameraStream();
+    setOverlay(null);
+  };
+
   return (
     <div className="fixed inset-0 z-40 bg-[#111111] text-white flex flex-col overflow-hidden pt-safe pb-safe">
       <div className="border-b border-[#2A2D34] bg-[#181A1E] px-4 h-[54px] flex items-center justify-between gap-3 shrink-0">
         <button
           type="button"
-          onClick={() => {
-            void saveDraftEvidence(occ, { note });
-            stopCameraStream();
-            setOverlay(null);
-          }}
+          onClick={handleBack}
           className="min-h-[44px] px-2 -ml-2 rounded-xl flex items-center gap-2 text-sm font-semibold text-white hover:bg-[#22252B]"
         >
           <ArrowLeft className="w-5 h-5" aria-hidden="true" />
@@ -329,12 +361,14 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
               </h3>
               {photoUrl && (
                 <span className="text-xs font-semibold text-[#D7FF3F]">
-                  Foto salva localmente
+                  {isRetakingPhoto
+                    ? 'Foto atual preservada até nova captura'
+                    : 'Foto salva localmente'}
                 </span>
               )}
             </div>
 
-            {photoUrl && !cameraOpen && (
+            {photoUrl && !cameraOpen && !isRetakingPhoto && (
               <div className="space-y-3">
                 <div className="rounded-xl overflow-hidden bg-[#111111] border border-[#22252B]">
                   <img
@@ -346,7 +380,7 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
                 {occ.status !== 'completed' && (
                   <button
                     type="button"
-                    onClick={() => void handleRetakePhoto()}
+                    onClick={handleStartRetake}
                     className="w-full min-h-[44px] rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center justify-center gap-2"
                   >
                     <RefreshCw className="w-4 h-4" aria-hidden="true" />
@@ -369,10 +403,10 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={stopCameraStream}
+                    onClick={isRetakingPhoto ? handleCancelRetake : stopCameraStream}
                     className="min-h-[46px] px-4 rounded-xl bg-[#22252B] text-white font-semibold text-xs"
                   >
-                    Cancelar
+                    {isRetakingPhoto ? 'Manter foto atual' : 'Cancelar'}
                   </button>
                   <button
                     type="button"
@@ -387,27 +421,41 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
               </div>
             )}
 
-            {!photoUrl && !cameraOpen && occ.status !== 'completed' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void openLiveCamera()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center justify-center gap-2"
-                >
-                  <Camera className="w-4 h-4 text-[#D7FF3F]" aria-hidden="true" />
-                  Abrir câmera
-                </button>
-                <button
-                  type="button"
-                  disabled={savingPhoto}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center justify-center gap-2"
-                >
-                  <Upload className="w-4 h-4 text-[#D7FF3F]" aria-hidden="true" />
-                  {savingPhoto ? 'Salvando...' : 'Câmera do sistema / foto'}
-                </button>
-              </div>
-            )}
+            {(!photoUrl || isRetakingPhoto) &&
+              !cameraOpen &&
+              occ.status !== 'completed' && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void openLiveCamera()}
+                      className="min-h-[46px] px-4 rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-4 h-4 text-[#D7FF3F]" aria-hidden="true" />
+                      Abrir câmera
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingPhoto}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-[46px] px-4 rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center justify-center gap-2"
+                    >
+                      <Upload className="w-4 h-4 text-[#D7FF3F]" aria-hidden="true" />
+                      {savingPhoto ? 'Salvando...' : 'Câmera do sistema / foto'}
+                    </button>
+                  </div>
+
+                  {isRetakingPhoto && photoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleCancelRetake}
+                      className="w-full min-h-[44px] rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-[#C4CAD4] font-semibold text-xs"
+                    >
+                      Cancelar troca e manter foto atual
+                    </button>
+                  )}
+                </div>
+              )}
 
             <input
               ref={fileInputRef}
@@ -435,6 +483,15 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
                   >
                     Tentar novamente
                   </button>
+                  {isRetakingPhoto && photoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleCancelRetake}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#22252B] text-white font-semibold"
+                    >
+                      Manter foto anterior
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowReschedule(true)}
@@ -473,7 +530,7 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
           {(validationErrors.length > 0 || generalError) && (
             <div
               role="alert"
-              className="rounded-2xl bg-red-950/60 border border-red-400/50 p-4 space-y-1.5 text-xs text-red-200"
+              className="rounded-2xl bg-red-950/60 border border-red-400/50 p-4 space-y-2 text-xs text-red-200"
             >
               <p className="font-bold text-white flex items-center gap-1.5">
                 <AlertCircle className="w-4 h-4 text-red-300" aria-hidden="true" />
@@ -482,7 +539,18 @@ export const ExecucaoView: React.FC<ExecucaoViewProps> = ({ occurrenceId }) => {
               {validationErrors.map((msg) => (
                 <p key={msg}>• {msg}</p>
               ))}
-              {generalError && <p>• {generalError}</p>}
+              {generalError && (
+                <>
+                  <p>• {generalError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirm()}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#22252B] text-[#D7FF3F] font-semibold"
+                  >
+                    Tentar confirmar novamente
+                  </button>
+                </>
+              )}
             </div>
           )}
 

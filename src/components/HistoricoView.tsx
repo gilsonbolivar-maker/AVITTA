@@ -1,4 +1,4 @@
-import { Camera, CheckCircle2, Clock, Eye, FileText, X } from 'lucide-react';
+import { CalendarClock, Camera, CheckCircle2, Clock, Eye, FileText, X } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useAvitta } from '../context/AvittaContext';
 import { formatStopwatch } from '../domain/evidenceRules';
@@ -6,10 +6,11 @@ import {
   addDaysToKey,
   formatDateBR,
   formatTimeTimestampBR,
-  resolveOccurrencesInRange,
+  resolveHistoryOccurrences,
 } from '../domain/scheduleEngine';
 import { avittaDb } from '../storage/db';
 import type { ResolvedOccurrence } from '../types/avitta';
+import { RescheduleModal } from './RescheduleModal';
 
 type PeriodFilter = 'hoje' | '7d' | '30d' | 'tudo';
 type StatusFilter =
@@ -20,6 +21,8 @@ type StatusFilter =
   | 'reagendadas'
   | 'saidas';
 
+const PAGE_SIZE = 25;
+
 export const HistoricoView: React.FC = () => {
   const { series, occurrences, events, todayKey, nowMs, setOverlay } = useAvitta();
   const [period, setPeriod] = useState<PeriodFilter>('30d');
@@ -27,10 +30,20 @@ export const HistoricoView: React.FC = () => {
   const [viewMode, setViewMode] = useState<'ocorrencias' | 'eventos'>(
     'ocorrencias'
   );
+  const [visibleOccurrencesCount, setVisibleOccurrencesCount] = useState(PAGE_SIZE);
+  const [visibleEventsCount, setVisibleEventsCount] = useState(PAGE_SIZE);
+  const [reschedulingOcc, setReschedulingOcc] = useState<ResolvedOccurrence | null>(
+    null
+  );
   const [previewEvidence, setPreviewEvidence] = useState<{
     occ: ResolvedOccurrence;
     photoUrl: string | null;
   } | null>(null);
+
+  useEffect(() => {
+    setVisibleOccurrencesCount(PAGE_SIZE);
+    setVisibleEventsCount(PAGE_SIZE);
+  }, [period, statusFilter, viewMode]);
 
   const periodRange = useMemo(() => {
     if (period === 'hoje') return { from: todayKey, to: todayKey };
@@ -38,15 +51,17 @@ export const HistoricoView: React.FC = () => {
       return { from: addDaysToKey(todayKey, -6), to: todayKey };
     if (period === '30d')
       return { from: addDaysToKey(todayKey, -29), to: todayKey };
-    return { from: addDaysToKey(todayKey, -365), to: addDaysToKey(todayKey, 30) };
+    // Bounded 180-day window for recurring series, while single ('once') and persisted records of any age are always included
+    return { from: addDaysToKey(todayKey, -180), to: addDaysToKey(todayKey, 30) };
   }, [period, todayKey]);
 
   const resolvedList = useMemo(() => {
-    const list = resolveOccurrencesInRange(
+    const list = resolveHistoryOccurrences(
       series,
       occurrences,
       periodRange.from,
       periodRange.to,
+      period === 'tudo',
       nowMs
     );
     return list
@@ -65,7 +80,7 @@ export const HistoricoView: React.FC = () => {
         }
         return b.scheduledTime.localeCompare(a.scheduledTime);
       });
-  }, [series, occurrences, periodRange, statusFilter, nowMs]);
+  }, [series, occurrences, periodRange, period, statusFilter, nowMs]);
 
   const filteredEvents = useMemo(() => {
     const cutoffMs =
@@ -210,7 +225,7 @@ export const HistoricoView: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-3">
-            {resolvedList.map((occ) => {
+            {resolvedList.slice(0, visibleOccurrencesCount).map((occ) => {
               const hasPhoto = Boolean(
                 occ.evidence?.photoId ?? occ.evidenceDraft?.photoId
               );
@@ -309,22 +324,42 @@ export const HistoricoView: React.FC = () => {
                     )}
 
                     {occ.status !== 'completed' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOverlay({ type: 'execucao', occurrenceId: occ.id })
-                        }
-                        className="min-h-[44px] px-3.5 rounded-xl bg-[#D7FF3F] text-[#111111] font-bold text-xs"
-                      >
-                        {isPastUncompleted
-                          ? 'Concluir agora (tardia)'
-                          : 'Abrir Execução'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOverlay({ type: 'execucao', occurrenceId: occ.id })
+                          }
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#D7FF3F] text-[#111111] font-bold text-xs"
+                        >
+                          {isPastUncompleted
+                            ? 'Concluir agora (tardia)'
+                            : 'Abrir Execução'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReschedulingOcc(occ)}
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#22252B] hover:bg-[#2a2e36] text-white font-semibold text-xs flex items-center gap-1.5"
+                        >
+                          <CalendarClock className="w-4 h-4" aria-hidden="true" />
+                          Reagendar
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
               );
             })}
+
+            {resolvedList.length > visibleOccurrencesCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleOccurrencesCount((c) => c + PAGE_SIZE)}
+                className="w-full min-h-[46px] rounded-2xl bg-[#22252B] hover:bg-[#353941] border border-[#353941] text-white font-semibold text-xs"
+              >
+                Carregar mais ocorrências ({resolvedList.length - visibleOccurrencesCount} restantes)
+              </button>
+            )}
           </div>
         )
       ) : filteredEvents.length === 0 ? (
@@ -333,7 +368,7 @@ export const HistoricoView: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-2.5">
-          {filteredEvents.map((evt) => (
+          {filteredEvents.slice(0, visibleEventsCount).map((evt) => (
             <div
               key={evt.id}
               className="bg-[#353941] rounded-2xl p-3.5 space-y-1"
@@ -347,6 +382,16 @@ export const HistoricoView: React.FC = () => {
               <p className="text-xs text-white leading-relaxed">{evt.message}</p>
             </div>
           ))}
+
+          {filteredEvents.length > visibleEventsCount && (
+            <button
+              type="button"
+              onClick={() => setVisibleEventsCount((c) => c + PAGE_SIZE)}
+              className="w-full min-h-[46px] rounded-2xl bg-[#22252B] hover:bg-[#353941] border border-[#353941] text-white font-semibold text-xs"
+            >
+              Carregar mais eventos ({filteredEvents.length - visibleEventsCount} restantes)
+            </button>
+          )}
         </div>
       )}
 
@@ -421,6 +466,12 @@ export const HistoricoView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+      {reschedulingOcc && (
+        <RescheduleModal
+          occurrence={reschedulingOcc}
+          onClose={() => setReschedulingOcc(null)}
+        />
       )}
     </div>
   );

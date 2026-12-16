@@ -10,15 +10,22 @@ import React, {
 import { DISCIPLINE_CONFIG } from '../config/disciplineConfig';
 import { buildOptionalExampleRoutine } from '../data/exampleData';
 import {
-  getElapsedMs,
-  validateEvidenceForCompletion,
-} from '../domain/evidenceRules';
+  CompletionResult,
+  genId,
+  opActivateEmergencyExit,
+  opConfirmCompletion,
+  opCreateSeries,
+  opDeleteWithScope,
+  opRescheduleOccurrence,
+  opSaveDraftEvidence,
+  opUpdateSeriesWithScope,
+  SeriesInput,
+} from '../domain/avittaOperations';
+import { getElapsedMs } from '../domain/evidenceRules';
 import {
-  addDaysToKey,
   createEmptyOccurrenceRecord,
-  formatDateBR,
-  getEndOfDayTimestamp,
   resolveAllPendingUpToNow,
+  resolveOccurrenceById,
   resolveOccurrencesInRange,
   toLocalDateKey,
 } from '../domain/scheduleEngine';
@@ -36,34 +43,13 @@ import type {
   ActiveOverlay,
   AppSettings,
   AppTab,
-  EvidenceRules,
   HistoryEvent,
   OccurrenceRecord,
-  PriorityLevel,
-  RecurrenceType,
   ResolvedOccurrence,
   RoutineSeries,
 } from '../types/avitta';
 
-export interface SeriesInput {
-  title: string;
-  description?: string;
-  startDate: string;
-  time: string;
-  durationMinutes: number;
-  priority: PriorityLevel;
-  reminderAtTime: boolean;
-  reminder10MinBefore: boolean;
-  evidenceRules: EvidenceRules;
-  recurrenceType: RecurrenceType;
-  weekdays: number[];
-}
-
-export interface CompletionResult {
-  ok: boolean;
-  error?: string;
-  missingReasons?: string[];
-}
+export type { CompletionResult, SeriesInput };
 
 interface AvittaContextValue {
   isLoading: boolean;
@@ -104,7 +90,8 @@ interface AvittaContextValue {
     newDate: string,
     newTime: string,
     reason: string,
-    scope: 'single' | 'future'
+    scope: 'single' | 'future',
+    updatedWeekdays?: number[]
   ) => Promise<void>;
   startOrResumeTimer: (occ: ResolvedOccurrence) => Promise<void>;
   pauseTimer: (occ: ResolvedOccurrence) => Promise<void>;
@@ -112,7 +99,6 @@ interface AvittaContextValue {
     occ: ResolvedOccurrence,
     draft: { photoBlob?: Blob; photoMimeType?: string; note?: string }
   ) => Promise<string | undefined>;
-  removeDraftPhoto: (occ: ResolvedOccurrence) => Promise<void>;
   confirmCompletion: (
     occ: ResolvedOccurrence,
     payload?: { note?: string; photoBlob?: Blob; photoMimeType?: string }
@@ -127,11 +113,6 @@ interface AvittaContextValue {
 }
 
 const AvittaContext = createContext<AvittaContextValue | null>(null);
-
-function genId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}_${Date.now()}_${rand}`;
-}
 
 export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -175,7 +156,6 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     void reloadFromDb();
   }, [reloadFromDb]);
 
-  // Recalculate time and pending state on interval, window focus, and visibilitychange
   useEffect(() => {
     const tick = () => setNowMs(Date.now());
     const interval = window.setInterval(tick, 10_000);
@@ -196,7 +176,6 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Faster 1s tick when execution or discipline overlay is open (or emergency exit is counting down)
   const hasRunningClockOrExit = useMemo(() => {
     if (overlay?.type === 'execucao' || overlay?.type === 'disciplina') return true;
     return occurrences.some(
@@ -230,7 +209,7 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     [allPendingUpToNow, settings, nowMs]
   );
 
-  // Automatically log emergency exit expiration once when countdown finishes
+  // Automatically log emergency exit expiration atomically once when countdown finishes
   useEffect(() => {
     const expired = occurrences.filter(
       (o) =>
@@ -260,13 +239,22 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
         message: `Saída de emergência de ${DISCIPLINE_CONFIG.EMERGENCY_EXIT_DURATION_MINUTES} min encerrada. Simulação de bloqueio retomada.`,
         isExample: rec.isExample,
       };
-      void avittaDb.saveOccurrence(updated);
-      void avittaDb.addEvent(evt);
-      setOccurrences((prev) => prev.map((x) => (x.id === rec.id ? updated : x)));
-      setEvents((prev) => {
-        if (prev.some((e) => e.id === evt.id)) return prev;
-        return [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp);
-      });
+
+      void avittaDb
+        .commitOccurrenceAndEventsAtomic({
+          occurrence: updated,
+          events: [evt],
+        })
+        .then(() => {
+          setOccurrences((prev) => prev.map((x) => (x.id === rec.id ? updated : x)));
+          setEvents((prev) => {
+            if (prev.some((e) => e.id === evt.id)) return prev;
+            return [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp);
+          });
+        })
+        .catch(() => {
+          // Will retry on next tick if DB commit was transiently aborted
+        });
     }
   }, [occurrences, series, nowMs]);
 
@@ -281,7 +269,7 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     [allPendingUpToNow, settings, dismissedReminderKeys, nowMs]
   );
 
-  // Trigger browser notification & history entry once per reminder alert key
+  // Trigger browser notification & history entry once per reminder alert key (versioned)
   useEffect(() => {
     if (activeReminders.length === 0) return;
     for (const alert of activeReminders) {
@@ -306,12 +294,18 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
               : `Lembrete exibido ${DISCIPLINE_CONFIG.REMINDER_LEAD_MINUTES} min antes (${occ.scheduledTime}).`,
           isExample: occ.isExample,
         };
-        void avittaDb.addEvent(evt);
-        setEvents((prev) =>
-          prev.some((e) => e.id === evt.id)
-            ? prev
-            : [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp)
-        );
+        void avittaDb
+          .addEvent(evt)
+          .then(() => {
+            setEvents((prev) =>
+              prev.some((e) => e.id === evt.id)
+                ? prev
+                : [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp)
+            );
+          })
+          .catch(() => {
+            loggedReminderKeysRef.current.delete(alert.key);
+          });
       }
     }
   }, [activeReminders, allPendingUpToNow, events]);
@@ -324,16 +318,29 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
-  const refreshClock = useCallback(() => {
-    setNowMs(Date.now());
+  const pruneObsoleteDismissedKeys = useCallback((occId: string) => {
+    const prefix = `${occId}@`;
+    setDismissedReminderKeys((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (k.startsWith(prefix)) {
+          changed = true;
+        } else {
+          next.add(k);
+        }
+      }
+      return changed ? next : prev;
+    });
+    for (const k of Array.from(loggedReminderKeysRef.current)) {
+      if (k.startsWith(prefix)) {
+        loggedReminderKeysRef.current.delete(k);
+      }
+    }
   }, []);
 
-  const appendEvent = useCallback(async (evt: HistoryEvent) => {
-    await avittaDb.addEvent(evt);
-    setEvents((prev) => {
-      if (prev.some((e) => e.id === evt.id)) return prev;
-      return [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp);
-    });
+  const refreshClock = useCallback(() => {
+    setNowMs(Date.now());
   }, []);
 
   const updateSettings = useCallback(
@@ -349,8 +356,10 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     async (choice: 'empty' | 'examples') => {
       if (choice === 'examples') {
         const { series: exSeries, events: exEvents } = buildOptionalExampleRoutine();
-        for (const s of exSeries) await avittaDb.saveSeries(s);
-        for (const e of exEvents) await avittaDb.addEvent(e);
+        await avittaDb.commitSeriesMutationAtomic({
+          saveSeries: exSeries,
+          events: exEvents,
+        });
         setSeries((prev) => [...prev.filter((x) => !x.isExample), ...exSeries]);
         setEvents((prev) =>
           [...exEvents, ...prev.filter((x) => !x.isExample)].sort(
@@ -367,8 +376,10 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const loadOptionalExamples = useCallback(async () => {
     const { series: exSeries, events: exEvents } = buildOptionalExampleRoutine();
-    for (const s of exSeries) await avittaDb.saveSeries(s);
-    for (const e of exEvents) await avittaDb.addEvent(e);
+    await avittaDb.commitSeriesMutationAtomic({
+      saveSeries: exSeries,
+      events: exEvents,
+    });
     setSeries((prev) => [...prev.filter((x) => !x.isExample), ...exSeries]);
     setEvents((prev) =>
       [...exEvents, ...prev.filter((x) => !x.isExample)].sort(
@@ -386,46 +397,12 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     await updateSettings({ examplesActive: false });
   }, [updateSettings]);
 
-  const createSeries = useCallback(
-    async (input: SeriesInput): Promise<RoutineSeries> => {
-      const now = Date.now();
-      const newSeries: RoutineSeries = {
-        id: genId('ser'),
-        title: input.title.trim(),
-        description: input.description?.trim() || undefined,
-        startDate: input.startDate,
-        time: input.time,
-        durationMinutes: input.durationMinutes,
-        priority: input.priority,
-        reminderAtTime: input.reminderAtTime,
-        reminder10MinBefore: input.reminder10MinBefore,
-        evidenceRules: { ...input.evidenceRules },
-        recurrenceType: input.recurrenceType,
-        weekdays:
-          input.recurrenceType === 'weekly'
-            ? [...input.weekdays].sort((a, b) => a - b)
-            : [0, 1, 2, 3, 4, 5, 6],
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      await avittaDb.saveSeries(newSeries);
-      setSeries((prev) => [...prev, newSeries]);
-
-      const evt: HistoryEvent = {
-        id: genId('evt'),
-        occurrenceId: `occ_${newSeries.id}_${newSeries.startDate}`,
-        seriesId: newSeries.id,
-        taskTitle: newSeries.title,
-        type: 'created',
-        timestamp: now,
-        message: `Compromisso criado para ${formatDateBR(newSeries.startDate)} às ${newSeries.time}.`,
-      };
-      await appendEvent(evt);
-      return newSeries;
-    },
-    [appendEvent]
-  );
+  const createSeries = useCallback(async (input: SeriesInput): Promise<RoutineSeries> => {
+    const { series: created, event } = await opCreateSeries(input, Date.now());
+    setSeries((prev) => [...prev, created]);
+    setEvents((prev) => [event, ...prev].sort((a, b) => b.timestamp - a.timestamp));
+    return created;
+  }, []);
 
   const updateSeriesWithScope = useCallback(
     async (
@@ -434,159 +411,27 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
       scope: 'single' | 'future',
       pivotOccurrence?: ResolvedOccurrence
     ) => {
-      const targetSeries = series.find((s) => s.id === seriesId);
-      if (!targetSeries) return;
-      const now = Date.now();
-
-      if (scope === 'single' && pivotOccurrence) {
-        const existing = occurrences.find((o) => o.id === pivotOccurrence.id);
-        const base = existing ?? createEmptyOccurrenceRecord(pivotOccurrence);
-        const dateChanged = base.scheduledDate !== input.startDate;
-        const timeChanged = base.scheduledTime !== input.time;
-
-        const updatedOcc: OccurrenceRecord = {
-          ...base,
-          titleOverride: input.title.trim(),
-          descriptionOverride: input.description?.trim() || undefined,
-          durationOverride: input.durationMinutes,
-          priorityOverride: input.priority,
-          reminderAtTimeOverride: input.reminderAtTime,
-          reminder10MinBeforeOverride: input.reminder10MinBefore,
-          evidenceRulesOverride: { ...input.evidenceRules },
-          scheduledDate: input.startDate,
-          scheduledTime: input.time,
-          rescheduleCount:
-            dateChanged || timeChanged ? base.rescheduleCount + 1 : base.rescheduleCount,
-        };
-
-        await avittaDb.saveOccurrence(updatedOcc);
-        setOccurrences((prev) => {
-          const exists = prev.some((x) => x.id === updatedOcc.id);
-          return exists
-            ? prev.map((x) => (x.id === updatedOcc.id ? updatedOcc : x))
-            : [...prev, updatedOcc];
-        });
-
-        if (dateChanged || timeChanged) {
-          await appendEvent({
-            id: genId('evt'),
-            occurrenceId: updatedOcc.id,
-            seriesId,
-            taskTitle: updatedOcc.titleOverride ?? targetSeries.title,
-            type: 'rescheduled',
-            timestamp: now,
-            message: `Só esta ocorrência alterada de ${formatDateBR(base.scheduledDate)} às ${base.scheduledTime} para ${formatDateBR(input.startDate)} às ${input.time}.`,
-            details: {
-              originalDate: base.scheduledDate,
-              originalTime: base.scheduledTime,
-              newDate: input.startDate,
-              newTime: input.time,
-            },
-          });
-        }
-        return;
-      }
-
-      // Scope: "Esta e as próximas" (or editing series directly)
-      const pivotDate = pivotOccurrence?.originalDate ?? targetSeries.startDate;
-      if (
-        pivotOccurrence &&
-        targetSeries.recurrenceType !== 'once' &&
-        pivotDate > targetSeries.startDate
-      ) {
-        // Close old series the day before pivotDate so past stays intact
-        const closedOld: RoutineSeries = {
-          ...targetSeries,
-          endDate: addDaysToKey(pivotDate, -1),
-          updatedAt: now,
-        };
-        await avittaDb.saveSeries(closedOld);
-
-        // Remove uncompleted non-rescheduled occurrence records from pivotDate onward
-        const toDeleteIds = occurrences
-          .filter(
-            (o) =>
-              o.seriesId === targetSeries.id &&
-              o.originalDate >= pivotDate &&
-              o.status !== 'completed' &&
-              o.rescheduleCount === 0
-          )
-          .map((o) => o.id);
-        for (const id of toDeleteIds) {
-          await avittaDb.deleteOccurrence(id);
-        }
-
-        const newSeries: RoutineSeries = {
-          id: genId('ser'),
-          title: input.title.trim(),
-          description: input.description?.trim() || undefined,
-          startDate: input.startDate >= pivotDate ? input.startDate : pivotDate,
-          time: input.time,
-          durationMinutes: input.durationMinutes,
-          priority: input.priority,
-          reminderAtTime: input.reminderAtTime,
-          reminder10MinBefore: input.reminder10MinBefore,
-          evidenceRules: { ...input.evidenceRules },
-          recurrenceType: input.recurrenceType,
-          weekdays:
-            input.recurrenceType === 'weekly'
-              ? [...input.weekdays].sort((a, b) => a - b)
-              : [0, 1, 2, 3, 4, 5, 6],
-          createdAt: now,
-          updatedAt: now,
-          isExample: targetSeries.isExample,
-        };
-        await avittaDb.saveSeries(newSeries);
-
-        setSeries((prev) => [
-          ...prev.map((s) => (s.id === closedOld.id ? closedOld : s)),
-          newSeries,
-        ]);
-        if (toDeleteIds.length > 0) {
-          setOccurrences((prev) => prev.filter((o) => !toDeleteIds.includes(o.id)));
-        }
-
-        await appendEvent({
-          id: genId('evt'),
-          occurrenceId: `occ_${newSeries.id}_${newSeries.startDate}`,
-          seriesId: newSeries.id,
-          taskTitle: newSeries.title,
-          type: 'rescheduled',
-          timestamp: now,
-          message: `Série atualizada a partir de ${formatDateBR(newSeries.startDate)} às ${newSeries.time} (passado preservado).`,
-          details: {
-            originalDate: pivotOccurrence.scheduledDate,
-            originalTime: pivotOccurrence.scheduledTime,
-            newDate: newSeries.startDate,
-            newTime: newSeries.time,
-          },
-        });
-      } else {
-        const updatedSeries: RoutineSeries = {
-          ...targetSeries,
-          title: input.title.trim(),
-          description: input.description?.trim() || undefined,
-          startDate: input.startDate,
-          time: input.time,
-          durationMinutes: input.durationMinutes,
-          priority: input.priority,
-          reminderAtTime: input.reminderAtTime,
-          reminder10MinBefore: input.reminder10MinBefore,
-          evidenceRules: { ...input.evidenceRules },
-          recurrenceType: input.recurrenceType,
-          weekdays:
-            input.recurrenceType === 'weekly'
-              ? [...input.weekdays].sort((a, b) => a - b)
-              : [0, 1, 2, 3, 4, 5, 6],
-          updatedAt: now,
-        };
-        await avittaDb.saveSeries(updatedSeries);
-        setSeries((prev) =>
-          prev.map((s) => (s.id === updatedSeries.id ? updatedSeries : s))
+      const result = await opUpdateSeriesWithScope(
+        series,
+        occurrences,
+        seriesId,
+        input,
+        scope,
+        pivotOccurrence,
+        Date.now()
+      );
+      setSeries(result.nextSeries);
+      setOccurrences(result.nextOccurrences);
+      if (result.addedEvents.length > 0) {
+        setEvents((prev) =>
+          [...result.addedEvents, ...prev].sort((a, b) => b.timestamp - a.timestamp)
         );
       }
+      if (pivotOccurrence) {
+        pruneObsoleteDismissedKeys(pivotOccurrence.id);
+      }
     },
-    [series, occurrences, appendEvent]
+    [series, occurrences, pruneObsoleteDismissedKeys]
   );
 
   const deleteWithScope = useCallback(
@@ -595,53 +440,21 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
       scope: 'single' | 'future' | 'all',
       pivotOccurrence?: ResolvedOccurrence
     ) => {
-      const targetSeries = series.find((s) => s.id === seriesId);
-      if (!targetSeries) return;
-
-      if (scope === 'single' && pivotOccurrence) {
-        const existing = occurrences.find((o) => o.id === pivotOccurrence.id);
-        const rec: OccurrenceRecord = {
-          ...(existing ?? createEmptyOccurrenceRecord(pivotOccurrence)),
-          deleted: true,
-        };
-        await avittaDb.saveOccurrence(rec);
-        setOccurrences((prev) => {
-          const exists = prev.some((x) => x.id === rec.id);
-          return exists
-            ? prev.map((x) => (x.id === rec.id ? rec : x))
-            : [...prev, rec];
-        });
-        return;
+      const result = await opDeleteWithScope(
+        series,
+        occurrences,
+        seriesId,
+        scope,
+        pivotOccurrence,
+        Date.now()
+      );
+      setSeries(result.nextSeries);
+      setOccurrences(result.nextOccurrences);
+      if (pivotOccurrence) {
+        pruneObsoleteDismissedKeys(pivotOccurrence.id);
       }
-
-      if (
-        scope === 'future' &&
-        pivotOccurrence &&
-        pivotOccurrence.originalDate > targetSeries.startDate
-      ) {
-        const closed: RoutineSeries = {
-          ...targetSeries,
-          endDate: addDaysToKey(pivotOccurrence.originalDate, -1),
-          updatedAt: Date.now(),
-        };
-        await avittaDb.saveSeries(closed);
-        setSeries((prev) => prev.map((s) => (s.id === closed.id ? closed : s)));
-        return;
-      }
-
-      // Delete entire series
-      await avittaDb.deleteSeries(seriesId);
-      const relatedOccs = occurrences.filter((o) => o.seriesId === seriesId);
-      for (const o of relatedOccs) {
-        if (o.evidence?.photoId) await avittaDb.deletePhoto(o.evidence.photoId);
-        if (o.evidenceDraft?.photoId)
-          await avittaDb.deletePhoto(o.evidenceDraft.photoId);
-        await avittaDb.deleteOccurrence(o.id);
-      }
-      setSeries((prev) => prev.filter((s) => s.id !== seriesId));
-      setOccurrences((prev) => prev.filter((o) => o.seriesId !== seriesId));
     },
-    [series, occurrences]
+    [series, occurrences, pruneObsoleteDismissedKeys]
   );
 
   const rescheduleOccurrence = useCallback(
@@ -650,130 +463,31 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
       newDate: string,
       newTime: string,
       reason: string,
-      scope: 'single' | 'future'
+      scope: 'single' | 'future',
+      updatedWeekdays?: number[]
     ) => {
-      const now = Date.now();
-      const targetSeries = series.find((s) => s.id === occ.seriesId);
-      if (!targetSeries) return;
-
-      if (scope === 'single' || occ.recurrenceType === 'once') {
-        const existing = occurrences.find((o) => o.id === occ.id);
-        const base = existing ?? createEmptyOccurrenceRecord(occ);
-        const updated: OccurrenceRecord = {
-          ...base,
-          scheduledDate: newDate,
-          scheduledTime: newTime,
-          rescheduleCount: base.rescheduleCount + 1,
-          rescheduleReason: reason.trim() || base.rescheduleReason,
-        };
-        await avittaDb.saveOccurrence(updated);
-        setOccurrences((prev) => {
-          const exists = prev.some((x) => x.id === updated.id);
-          return exists
-            ? prev.map((x) => (x.id === updated.id ? updated : x))
-            : [...prev, updated];
-        });
-
-        await appendEvent({
-          id: genId('evt'),
-          occurrenceId: updated.id,
-          seriesId: occ.seriesId,
-          taskTitle: occ.title,
-          type: 'rescheduled',
-          timestamp: now,
-          message: `Reagendada (só esta ocorrência) de ${formatDateBR(occ.scheduledDate)} às ${occ.scheduledTime} para ${formatDateBR(newDate)} às ${newTime}.${
-            reason.trim() ? ` Motivo: ${reason.trim()}` : ''
-          }`,
-          details: {
-            originalDate: occ.scheduledDate,
-            originalTime: occ.scheduledTime,
-            newDate,
-            newTime,
-            reason: reason.trim() || undefined,
-          },
-          isExample: occ.isExample,
-        });
-        return;
-      }
-
-      // Scope: "Esta e as próximas" on recurring series
-      if (occ.originalDate > targetSeries.startDate) {
-        const closedOld: RoutineSeries = {
-          ...targetSeries,
-          endDate: addDaysToKey(occ.originalDate, -1),
-          updatedAt: now,
-        };
-        await avittaDb.saveSeries(closedOld);
-
-        const newSeries: RoutineSeries = {
-          ...targetSeries,
-          id: genId('ser'),
-          startDate: newDate,
-          endDate: undefined,
-          time: newTime,
-          createdAt: now,
-          updatedAt: now,
-        };
-        await avittaDb.saveSeries(newSeries);
-
-        setSeries((prev) => [
-          ...prev.map((s) => (s.id === closedOld.id ? closedOld : s)),
-          newSeries,
-        ]);
-
-        await appendEvent({
-          id: genId('evt'),
-          occurrenceId: `occ_${newSeries.id}_${newDate}`,
-          seriesId: newSeries.id,
-          taskTitle: occ.title,
-          type: 'rescheduled',
-          timestamp: now,
-          message: `Esta e as próximas reagendadas de ${formatDateBR(occ.scheduledDate)} às ${occ.scheduledTime} para ${formatDateBR(newDate)} às ${newTime}.${
-            reason.trim() ? ` Motivo: ${reason.trim()}` : ''
-          }`,
-          details: {
-            originalDate: occ.scheduledDate,
-            originalTime: occ.scheduledTime,
-            newDate,
-            newTime,
-            reason: reason.trim() || undefined,
-          },
-          isExample: occ.isExample,
-        });
-      } else {
-        const updatedSeries: RoutineSeries = {
-          ...targetSeries,
-          startDate: newDate,
-          time: newTime,
-          updatedAt: now,
-        };
-        await avittaDb.saveSeries(updatedSeries);
-        setSeries((prev) =>
-          prev.map((s) => (s.id === updatedSeries.id ? updatedSeries : s))
+      const result = await opRescheduleOccurrence(
+        series,
+        occurrences,
+        occ,
+        newDate,
+        newTime,
+        reason,
+        scope,
+        updatedWeekdays,
+        Date.now()
+      );
+      setSeries(result.nextSeries);
+      setOccurrences(result.nextOccurrences);
+      if (result.addedEvents.length > 0) {
+        setEvents((prev) =>
+          [...result.addedEvents, ...prev].sort((a, b) => b.timestamp - a.timestamp)
         );
-
-        await appendEvent({
-          id: genId('evt'),
-          occurrenceId: occ.id,
-          seriesId: occ.seriesId,
-          taskTitle: occ.title,
-          type: 'rescheduled',
-          timestamp: now,
-          message: `Série reagendada de ${formatDateBR(occ.scheduledDate)} às ${occ.scheduledTime} para ${formatDateBR(newDate)} às ${newTime}.${
-            reason.trim() ? ` Motivo: ${reason.trim()}` : ''
-          }`,
-          details: {
-            originalDate: occ.scheduledDate,
-            originalTime: occ.scheduledTime,
-            newDate,
-            newTime,
-            reason: reason.trim() || undefined,
-          },
-          isExample: occ.isExample,
-        });
       }
+      pruneObsoleteDismissedKeys(occ.id);
+      setNowMs(Date.now());
     },
-    [series, occurrences, appendEvent]
+    [series, occurrences, pruneObsoleteDismissedKeys]
   );
 
   const startOrResumeTimer = useCallback(
@@ -785,7 +499,8 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (base.timerState.runningSince !== null) return;
 
-      const wasStartedBefore = base.timerState.accumulatedMs > 0 || base.status === 'in_progress';
+      const wasStartedBefore =
+        base.timerState.accumulatedMs > 0 || base.status === 'in_progress';
       const updated: OccurrenceRecord = {
         ...base,
         status: 'in_progress',
@@ -795,16 +510,7 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
         },
       };
 
-      await avittaDb.saveOccurrence(updated);
-      setOccurrences((prev) => {
-        const exists = prev.some((x) => x.id === updated.id);
-        return exists
-          ? prev.map((x) => (x.id === updated.id ? updated : x))
-          : [...prev, updated];
-      });
-      setNowMs(now);
-
-      await appendEvent({
+      const evt: HistoryEvent = {
         id: genId('evt'),
         occurrenceId: updated.id,
         seriesId: occ.seriesId,
@@ -813,9 +519,23 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
         timestamp: now,
         message: wasStartedBefore ? 'Cronômetro retomado.' : 'Atividade iniciada.',
         isExample: occ.isExample,
+      };
+
+      await avittaDb.commitOccurrenceAndEventsAtomic({
+        occurrence: updated,
+        events: [evt],
       });
+
+      setOccurrences((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x))
+          : [...prev, updated];
+      });
+      setEvents((prev) => [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp));
+      setNowMs(now);
     },
-    [occurrences, appendEvent]
+    [occurrences]
   );
 
   const pauseTimer = useCallback(
@@ -836,16 +556,7 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
         },
       };
 
-      await avittaDb.saveOccurrence(updated);
-      setOccurrences((prev) => {
-        const exists = prev.some((x) => x.id === updated.id);
-        return exists
-          ? prev.map((x) => (x.id === updated.id ? updated : x))
-          : [...prev, updated];
-      });
-      setNowMs(now);
-
-      await appendEvent({
+      const evt: HistoryEvent = {
         id: genId('evt'),
         occurrenceId: updated.id,
         seriesId: occ.seriesId,
@@ -855,9 +566,23 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
         message: 'Cronômetro pausado.',
         details: { elapsedMs: elapsed },
         isExample: occ.isExample,
+      };
+
+      await avittaDb.commitOccurrenceAndEventsAtomic({
+        occurrence: updated,
+        events: [evt],
       });
+
+      setOccurrences((prev) => {
+        const exists = prev.some((x) => x.id === updated.id);
+        return exists
+          ? prev.map((x) => (x.id === updated.id ? updated : x))
+          : [...prev, updated];
+      });
+      setEvents((prev) => [evt, ...prev].sort((a, b) => b.timestamp - a.timestamp));
+      setNowMs(now);
     },
-    [occurrences, appendEvent]
+    [occurrences]
   );
 
   const saveDraftEvidence = useCallback(
@@ -865,72 +590,16 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
       occ: ResolvedOccurrence,
       draft: { photoBlob?: Blob; photoMimeType?: string; note?: string }
     ): Promise<string | undefined> => {
-      const existing = occurrences.find((o) => o.id === occ.id);
-      const base = existing ?? createEmptyOccurrenceRecord(occ);
-      let photoId = base.evidenceDraft?.photoId;
-
-      if (draft.photoBlob) {
-        const newPhotoId = genId(`photo_${occ.id}`);
-        await avittaDb.savePhoto({
-          id: newPhotoId,
-          occurrenceId: occ.id,
-          blob: draft.photoBlob,
-          mimeType: draft.photoMimeType ?? 'image/jpeg',
-          sizeBytes: draft.photoBlob.size,
-          createdAt: Date.now(),
-        });
-        if (photoId && photoId !== newPhotoId) {
-          await avittaDb.deletePhoto(photoId);
-        }
-        photoId = newPhotoId;
-      }
-
-      const updated: OccurrenceRecord = {
-        ...base,
-        evidenceDraft: {
-          photoId,
-          note: draft.note !== undefined ? draft.note : base.evidenceDraft?.note,
-        },
-      };
-
-      await avittaDb.saveOccurrence(updated);
+      const result = await opSaveDraftEvidence(occ, occurrences, draft, Date.now());
       setOccurrences((prev) => {
-        const exists = prev.some((x) => x.id === updated.id);
+        const exists = prev.some((x) => x.id === result.updatedOccurrence.id);
         return exists
-          ? prev.map((x) => (x.id === updated.id ? updated : x))
-          : [...prev, updated];
+          ? prev.map((x) =>
+              x.id === result.updatedOccurrence.id ? result.updatedOccurrence : x
+            )
+          : [...prev, result.updatedOccurrence];
       });
-
-      return photoId;
-    },
-    [occurrences]
-  );
-
-  const removeDraftPhoto = useCallback(
-    async (occ: ResolvedOccurrence) => {
-      const existing = occurrences.find((o) => o.id === occ.id);
-      const base = existing ?? createEmptyOccurrenceRecord(occ);
-      const oldPhotoId = base.evidenceDraft?.photoId;
-
-      if (oldPhotoId) {
-        await avittaDb.deletePhoto(oldPhotoId);
-      }
-
-      const updated: OccurrenceRecord = {
-        ...base,
-        evidenceDraft: {
-          ...base.evidenceDraft,
-          photoId: undefined,
-        },
-      };
-
-      await avittaDb.saveOccurrence(updated);
-      setOccurrences((prev) => {
-        const exists = prev.some((x) => x.id === updated.id);
-        return exists
-          ? prev.map((x) => (x.id === updated.id ? updated : x))
-          : [...prev, updated];
-      });
+      return result.photoId;
     },
     [occurrences]
   );
@@ -946,123 +615,68 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
       completingIdsRef.current.add(occ.id);
 
       try {
-        const existing = occurrences.find((o) => o.id === occ.id);
-        if (existing?.status === 'completed' || occ.status === 'completed') {
-          return { ok: false, error: 'Esta tarefa já está concluída.' };
-        }
-
-        const base = existing ?? createEmptyOccurrenceRecord(occ);
         const now = Date.now();
-        const elapsedMs = getElapsedMs(base.timerState, now);
-        const noteText = payload?.note ?? base.evidenceDraft?.note ?? '';
-        let photoId = base.evidenceDraft?.photoId;
-        let photoMimeType = payload?.photoMimeType ?? 'image/jpeg';
-        let photoSizeBytes: number | undefined;
-
-        if (payload?.photoBlob) {
-          const newPhotoId = genId(`photo_${occ.id}`);
-          await avittaDb.savePhoto({
-            id: newPhotoId,
-            occurrenceId: occ.id,
-            blob: payload.photoBlob,
-            mimeType: photoMimeType,
-            sizeBytes: payload.photoBlob.size,
-            createdAt: now,
-          });
-          if (photoId && photoId !== newPhotoId) {
-            await avittaDb.deletePhoto(photoId);
-          }
-          photoId = newPhotoId;
-          photoSizeBytes = payload.photoBlob.size;
-        } else if (photoId) {
-          const storedPhoto = await avittaDb.getPhoto(photoId);
-          if (storedPhoto) {
-            photoMimeType = storedPhoto.mimeType;
-            photoSizeBytes = storedPhoto.sizeBytes;
-          } else {
-            photoId = undefined;
-          }
+        const res = await opConfirmCompletion(occ, occurrences, payload, now);
+        if (!res.ok || !res.updatedOccurrence) {
+          return res;
         }
 
-        const validation = validateEvidenceForCompletion(occ.evidenceRules, {
-          hasPhoto: Boolean(photoId),
-          noteText,
-          elapsedMs,
-        });
-
-        if (!validation.valid) {
-          return {
-            ok: false,
-            missingReasons: validation.missingReasons,
-          };
-        }
-
-        const endOfScheduledDay = getEndOfDayTimestamp(occ.scheduledDate);
-        const isLate = now > endOfScheduledDay;
-
-        const completedRecord: OccurrenceRecord = {
-          ...base,
-          status: 'completed',
-          completedAt: now,
-          isLate,
-          timerState: {
-            accumulatedMs: elapsedMs,
-            runningSince: null,
-          },
-          emergencyExitUntil: undefined,
-          evidenceDraft: {
-            photoId,
-            note: noteText.trim() || undefined,
-          },
-          evidence: {
-            photoId,
-            photoMimeType: photoId ? photoMimeType : undefined,
-            photoSizeBytes,
-            note: noteText.trim() || undefined,
-            elapsedMs,
-            savedAt: now,
-          },
-        };
-
-        // Save evidence & completion record first
-        await avittaDb.saveOccurrence(completedRecord);
+        // Only update UI state AFTER atomic IndexedDB transaction completed
+        const updatedOcc = res.updatedOccurrence;
         setOccurrences((prev) => {
-          const exists = prev.some((x) => x.id === completedRecord.id);
+          const exists = prev.some((x) => x.id === updatedOcc.id);
           return exists
-            ? prev.map((x) => (x.id === completedRecord.id ? completedRecord : x))
-            : [...prev, completedRecord];
+            ? prev.map((x) => (x.id === updatedOcc.id ? updatedOcc : x))
+            : [...prev, updatedOcc];
         });
+        if (res.addedEvents && res.addedEvents.length > 0) {
+          setEvents((prev) => {
+            const existingIds = new Set(prev.map((e) => e.id));
+            const fresh = res.addedEvents!.filter((e) => !existingIds.has(e.id));
+            return [...fresh, ...prev].sort((a, b) => b.timestamp - a.timestamp);
+          });
+        }
+        pruneObsoleteDismissedKeys(occ.id);
+        setNowMs(now);
+        return res;
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao confirmar a gravação local. Seu rascunho foi preservado.',
+        };
+      } finally {
+        completingIdsRef.current.delete(occ.id);
+      }
+    },
+    [occurrences, pruneObsoleteDismissedKeys]
+  );
 
-        await appendEvent({
-          id: `evt_evidence_${occ.id}`,
-          occurrenceId: occ.id,
-          seriesId: occ.seriesId,
-          taskTitle: occ.title,
-          type: 'evidence_saved',
-          timestamp: now,
-          message: `Evidência salva localmente${photoId ? ' com foto' : ''}${
-            noteText.trim() ? ' e observação' : ''
-          }.`,
-          isExample: occ.isExample,
+  const activateEmergencyExit = useCallback(
+    async (
+      occ: ResolvedOccurrence,
+      reason?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const now = Date.now();
+        const res = await opActivateEmergencyExit(occ, occurrences, reason, now);
+        if (!res.ok || !res.updatedOccurrence) {
+          return { ok: false, error: res.error };
+        }
+        const updated = res.updatedOccurrence;
+        setOccurrences((prev) => {
+          const exists = prev.some((x) => x.id === updated.id);
+          return exists
+            ? prev.map((x) => (x.id === updated.id ? updated : x))
+            : [...prev, updated];
         });
-
-        await appendEvent({
-          id: `evt_completed_${occ.id}`,
-          occurrenceId: occ.id,
-          seriesId: occ.seriesId,
-          taskTitle: occ.title,
-          type: 'completed',
-          timestamp: now + 1,
-          message: isLate
-            ? `Concluída com atraso (tardia — prevista para ${formatDateBR(occ.scheduledDate)}).`
-            : 'Concluída no dia previsto.',
-          details: {
-            isLate,
-            elapsedMs,
-          },
-          isExample: occ.isExample,
-        });
-
+        if (res.event) {
+          setEvents((prev) =>
+            [res.event!, ...prev].sort((a, b) => b.timestamp - a.timestamp)
+          );
+        }
         setNowMs(now);
         return { ok: true };
       } catch (err) {
@@ -1071,71 +685,11 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
           error:
             err instanceof Error
               ? err.message
-              : 'Não foi possível salvar a conclusão localmente.',
-        };
-      } finally {
-        completingIdsRef.current.delete(occ.id);
-      }
-    },
-    [occurrences, appendEvent]
-  );
-
-  const activateEmergencyExit = useCallback(
-    async (
-      occ: ResolvedOccurrence,
-      reason?: string
-    ): Promise<{ ok: boolean; error?: string }> => {
-      const existing = occurrences.find((o) => o.id === occ.id);
-      const base = existing ?? createEmptyOccurrenceRecord(occ);
-
-      if (base.emergencyExitUsed) {
-        return {
-          ok: false,
-          error:
-            'A saída de emergência já foi utilizada para esta ocorrência (limite de 1 vez).',
+              : 'Não foi possível salvar a saída de emergência localmente.',
         };
       }
-
-      const now = Date.now();
-      const until =
-        now + DISCIPLINE_CONFIG.EMERGENCY_EXIT_DURATION_MINUTES * 60_000;
-
-      const updated: OccurrenceRecord = {
-        ...base,
-        emergencyExitUsed: true,
-        emergencyExitUntil: until,
-        emergencyExitReason: reason?.trim() || undefined,
-        emergencyExitExpiredLogged: false,
-      };
-
-      await avittaDb.saveOccurrence(updated);
-      setOccurrences((prev) => {
-        const exists = prev.some((x) => x.id === updated.id);
-        return exists
-          ? prev.map((x) => (x.id === updated.id ? updated : x))
-          : [...prev, updated];
-      });
-      setNowMs(now);
-
-      await appendEvent({
-        id: genId('evt'),
-        occurrenceId: occ.id,
-        seriesId: occ.seriesId,
-        taskTitle: occ.title,
-        type: 'emergency_exit_started',
-        timestamp: now,
-        message: `Saída de emergência de ${DISCIPLINE_CONFIG.EMERGENCY_EXIT_DURATION_MINUTES} min ativada.${
-          reason?.trim() ? ` Motivo: ${reason.trim()}` : ''
-        }`,
-        details: {
-          reason: reason?.trim() || undefined,
-        },
-        isExample: occ.isExample,
-      });
-
-      return { ok: true };
     },
-    [occurrences, appendEvent]
+    [occurrences]
   );
 
   const clearAllData = useCallback(async () => {
@@ -1149,24 +703,9 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const getOccurrenceById = useCallback(
-    (id: string): ResolvedOccurrence | undefined => {
-      const fromToday = todayOccurrences.find((o) => o.id === id);
-      if (fromToday) return fromToday;
-      const fromPending = allPendingUpToNow.find((o) => o.id === id);
-      if (fromPending) return fromPending;
-
-      const start = addDaysToKey(todayKey, -30);
-      const end = addDaysToKey(todayKey, 30);
-      const range = resolveOccurrencesInRange(
-        series,
-        occurrences,
-        start,
-        end,
-        nowMs
-      );
-      return range.find((o) => o.id === id);
-    },
-    [todayOccurrences, allPendingUpToNow, todayKey, series, occurrences, nowMs]
+    (id: string): ResolvedOccurrence | undefined =>
+      resolveOccurrenceById(series, occurrences, id, nowMs),
+    [series, occurrences, nowMs]
   );
 
   const value: AvittaContextValue = {
@@ -1198,7 +737,6 @@ export const AvittaProvider: React.FC<{ children: React.ReactNode }> = ({
     startOrResumeTimer,
     pauseTimer,
     saveDraftEvidence,
-    removeDraftPhoto,
     confirmCompletion,
     activateEmergencyExit,
     updateSettings,
