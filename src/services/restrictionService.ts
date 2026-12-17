@@ -1,8 +1,9 @@
 import { DISCIPLINE_CONFIG } from '../config/disciplineConfig';
 import type { AppSettings, ResolvedOccurrence } from '../types/avitta';
+import { isNativeAndroid } from './nativeBlocker';
 
 export interface RestrictionEvaluation {
-  isSimulation: true;
+  isSimulation: boolean;
   barrierActive: boolean;
   blockingOccurrences: ResolvedOccurrence[];
   exemptedByEmergencyExit: ResolvedOccurrence[];
@@ -10,8 +11,9 @@ export interface RestrictionEvaluation {
 }
 
 /**
- * Interface isolada para futura integração nativa com Capacitor, Kotlin (UsageStatsManager / Accessibility)
- * e Swift (FamilyControls / ScreenTime API).
+ * Avalia o estado da barreira de foco para tarefas reais pendentes vencidas.
+ * No Android, exclui estritamente itens de demonstração (isExample) para que
+ * demonstrações nunca ativem bloqueio real.
  */
 export interface RestrictionController {
   readonly mode: 'pwa_simulation' | 'native_android' | 'native_ios';
@@ -40,17 +42,21 @@ export class PwaSimulatedRestrictionController implements RestrictionController 
     settings: AppSettings,
     nowMs = Date.now()
   ): RestrictionEvaluation {
+    const isNative = isNativeAndroid();
+
     if (!settings.disciplineSimulationEnabled) {
       return {
-        isSimulation: true,
+        isSimulation: !isNative,
         barrierActive: false,
         blockingOccurrences: [],
         exemptedByEmergencyExit: [],
-        reasonText: 'Barreira simulada desativada nas Configurações.',
+        reasonText: 'Bloqueio desligado nos Ajustes ou no Modo Disciplina.',
       };
     }
 
-    const duePending = pendingOccurrences.filter((o) => o.isDueNow && o.status !== 'completed');
+    const duePending = pendingOccurrences.filter(
+      (o) => o.isDueNow && o.status !== 'completed' && !o.isExample
+    );
 
     const exemptedByEmergencyExit: ResolvedOccurrence[] = [];
     const blockingOccurrences: ResolvedOccurrence[] = [];
@@ -70,7 +76,7 @@ export class PwaSimulatedRestrictionController implements RestrictionController 
     const barrierActive = blockingOccurrences.length > 0;
 
     return {
-      isSimulation: true,
+      isSimulation: !isNative,
       barrierActive,
       blockingOccurrences,
       exemptedByEmergencyExit,
@@ -88,7 +94,7 @@ export class PwaSimulatedRestrictionController implements RestrictionController 
     appName: string,
     pendingOccurrences: ResolvedOccurrence[],
     settings: AppSettings,
-    nowMs = Date.now()
+    nowMs?: number
   ) {
     const evaluation = this.evaluateRestriction(pendingOccurrences, settings, nowMs);
     return {

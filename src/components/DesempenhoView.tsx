@@ -12,35 +12,35 @@ export const DesempenhoView: React.FC = () => {
     [series, occurrences, periodDays, nowMs]
   );
 
-  const maxDailyTotal = useMemo(() => {
+  const maxWeekTotal = useMemo(() => {
     let max = 1;
-    for (const d of stats.dailyBreakdown) {
+    for (const d of stats.weekMonToSun) {
       const sum = d.completedOnTime + d.completedLate + d.pending;
       if (sum > max) max = sum;
     }
     return max;
-  }, [stats.dailyBreakdown]);
+  }, [stats.weekMonToSun]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="font-display font-extrabold text-2xl text-white tracking-tight">
-            Desempenho
+          <h1 className="font-display font-extrabold text-2xl text-[#FFFFFF] tracking-tight">
+            Minha evolução
           </h1>
-          <p className="text-xs text-[#A8B0BC] mt-0.5">
-            Dados reais registrados neste dispositivo
+          <p className="text-xs text-[#B8BEC8] mt-0.5">
+            Números reais calculados apenas com seus registros locais
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#22252B] rounded-2xl w-full sm:w-56">
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#353941] rounded-2xl w-full sm:w-56">
           <button
             type="button"
             onClick={() => setPeriodDays(7)}
-            className={`min-h-[44px] rounded-xl text-xs font-bold transition-colors ${
+            className={`min-h-[44px] rounded-xl text-xs font-extrabold transition-colors ${
               periodDays === 7
                 ? 'bg-[#D7FF3F] text-[#111111]'
-                : 'text-[#C4CAD4] hover:text-white'
+                : 'text-[#B8BEC8] hover:text-[#FFFFFF]'
             }`}
           >
             7 dias
@@ -48,10 +48,10 @@ export const DesempenhoView: React.FC = () => {
           <button
             type="button"
             onClick={() => setPeriodDays(30)}
-            className={`min-h-[44px] rounded-xl text-xs font-bold transition-colors ${
+            className={`min-h-[44px] rounded-xl text-xs font-extrabold transition-colors ${
               periodDays === 30
                 ? 'bg-[#D7FF3F] text-[#111111]'
-                : 'text-[#C4CAD4] hover:text-white'
+                : 'text-[#B8BEC8] hover:text-[#FFFFFF]'
             }`}
           >
             30 dias
@@ -59,172 +59,198 @@ export const DesempenhoView: React.FC = () => {
         </div>
       </div>
 
-      {/* Summary KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
-          <span className="text-xs text-[#C4CAD4]">Cumprimento</span>
-          <p className="font-display font-extrabold text-3xl text-[#D7FF3F] tabular-nums">
+      {/* Percentual em destaque */}
+      <section className="rounded-3xl bg-[#353941] border border-[#454A54] p-5 flex items-center justify-between gap-4">
+        <div className="space-y-1">
+          <span className="text-xs font-bold uppercase tracking-wider text-[#B8BEC8]">
+            Taxa de cumprimento ({periodDays} dias)
+          </span>
+          <p className="font-display font-extrabold text-4xl sm:text-5xl text-[#D7FF3F] tabular-nums leading-none">
             {stats.completionRatePercent}%
           </p>
-          <p className="text-[11px] text-[#A8B0BC] tabular-nums">
-            {stats.completedTotal} de {stats.totalOccurrences} ocorrências
+          <p className="text-xs text-[#FFFFFF] tabular-nums pt-1">
+            {stats.completedTotal} de {stats.totalOccurrences} compromissos concluídos
+          </p>
+        </div>
+        <div className="w-20 h-20 rounded-full border-4 border-[#D7FF3F] bg-[#25282E] flex flex-col items-center justify-center shrink-0">
+          <span className="font-display font-extrabold text-lg text-[#FFFFFF] tabular-nums">
+            {stats.completedTotal}/{stats.totalOccurrences}
+          </span>
+        </div>
+      </section>
+
+      {/* 6 Indicadores principais */}
+      <section
+        aria-label="Seis indicadores de evolução"
+        className="grid grid-cols-2 lg:grid-cols-3 gap-3"
+      >
+        <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
+          <span className="text-xs text-[#B8BEC8]">Total registradas</span>
+          <p className="font-display font-extrabold text-3xl text-[#FFFFFF] tabular-nums">
+            {stats.totalOccurrences}
+          </p>
+          <p className="text-[11px] text-[#8E95A2]">
+            Nos últimos {periodDays} dias
           </p>
         </div>
 
         <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
-          <span className="text-xs text-[#C4CAD4]">Concluídas</span>
-          <p className="font-display font-extrabold text-3xl text-white tabular-nums">
+          <span className="text-xs text-[#B8BEC8]">Concluídas</span>
+          <p className="font-display font-extrabold text-3xl text-[#D7FF3F] tabular-nums">
             {stats.completedTotal}
           </p>
-          <p className="text-[11px] text-[#A8B0BC] tabular-nums">
+          <p className="text-[11px] text-[#8E95A2] tabular-nums">
             {stats.completedOnTime} no dia · {stats.completedLate} tardia(s)
           </p>
         </div>
 
         <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
-          <span className="text-xs text-[#C4CAD4]">Pendentes / atrasadas</span>
-          <p className="font-display font-extrabold text-3xl text-white tabular-nums">
-            {stats.pendingNotCompleted}
+          <span className="text-xs text-[#B8BEC8]">Atrasadas não cumpridas</span>
+          <p className="font-display font-extrabold text-3xl text-red-300 tabular-nums">
+            {stats.overdueNotCompleted}
           </p>
-          <p className="text-[11px] text-[#A8B0BC]">
-            Sem apagar pendências anteriores
+          <p className="text-[11px] text-[#8E95A2]">
+            Aguardando conclusão ou troca
           </p>
         </div>
 
         <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
-          <span className="text-xs text-[#C4CAD4]">Adiamentos</span>
-          <p className="font-display font-extrabold text-3xl text-white tabular-nums">
-            {stats.totalReschedules}
+          <span className="text-xs text-[#B8BEC8]">Dias de constância</span>
+          <p className="font-display font-extrabold text-3xl text-[#D7FF3F] tabular-nums">
+            {stats.streakDays}
           </p>
-          <p className="text-[11px] text-[#A8B0BC] tabular-nums">
-            Em {stats.rescheduledOccurrences} ocorrência(s)
+          <p className="text-[11px] text-[#8E95A2]">
+            Dias seguidos cumprindo tarefas
           </p>
         </div>
-      </div>
 
-      {/* Bar Chart */}
-      <section className="bg-[#353941] rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
+          <span className="text-xs text-[#B8BEC8]">Concluídas hoje</span>
+          <p className="font-display font-extrabold text-3xl text-[#FFFFFF] tabular-nums">
+            {stats.completedToday}
+          </p>
+          <p className="text-[11px] text-[#8E95A2]">
+            Com foto confirmada hoje
+          </p>
+        </div>
+
+        <div className="bg-[#353941] rounded-2xl p-4 space-y-1">
+          <span className="text-xs text-[#B8BEC8]">Ativas na rotina</span>
+          <p className="font-display font-extrabold text-3xl text-[#FFFFFF] tabular-nums">
+            {stats.activeSeriesCount}
+          </p>
+          <p className="text-[11px] text-[#8E95A2]">
+            Compromissos ou séries em vigor
+          </p>
+        </div>
+      </section>
+
+      {/* Gráfico semanal de Segunda a Domingo com valores e dia atual destacado */}
+      <section className="bg-[#353941] rounded-3xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h2 className="font-display font-extrabold text-base text-white">
-            Evolução dos últimos {periodDays} dias
-          </h2>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#C4CAD4]">
+          <div>
+            <h2 className="font-display font-extrabold text-base text-[#FFFFFF]">
+              Semana atual (Segunda a Domingo)
+            </h2>
+            <p className="text-xs text-[#B8BEC8]">
+              Valores por dia com o dia atual destacado
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#B8BEC8]">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-sm bg-[#D7FF3F]" aria-hidden="true" />
               No dia
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-amber-400" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 rounded-sm bg-amber-300" aria-hidden="true" />
               Tardia
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#5B6270]" aria-hidden="true" />
-              Pendente
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#4B515C]" aria-hidden="true" />
+              Pendente / atrasada
             </span>
           </div>
         </div>
 
-        {stats.totalOccurrences === 0 ? (
-          <div className="py-10 text-center text-xs text-[#A8B0BC]">
-            Ainda não há ocorrências programadas neste período de {periodDays} dias.
-          </div>
-        ) : (
-          <div className="pt-2">
-            <div
-              className={`grid items-end gap-1.5 h-44 ${
-                periodDays === 7 ? 'grid-cols-7' : 'grid-cols-15 sm:grid-cols-30'
-              }`}
-              style={
-                periodDays === 30
-                  ? { gridTemplateColumns: 'repeat(30, minmax(0, 1fr))' }
-                  : undefined
-              }
-            >
-              {stats.dailyBreakdown.map((day) => {
-                const total =
-                  day.completedOnTime + day.completedLate + day.pending;
-                const heightPct =
-                  total > 0 ? Math.max(8, Math.round((total / maxDailyTotal) * 100)) : 4;
-                const onTimePct =
-                  total > 0 ? (day.completedOnTime / total) * 100 : 0;
-                const latePct =
-                  total > 0 ? (day.completedLate / total) * 100 : 0;
-                const pendingPct = total > 0 ? (day.pending / total) * 100 : 0;
+        <div className="grid grid-cols-7 items-end gap-2 h-52 pt-4">
+          {stats.weekMonToSun.map((day) => {
+            const total = day.total;
+            const heightPct =
+              total > 0 ? Math.max(12, Math.round((total / maxWeekTotal) * 100)) : 6;
+            const onTimePct = total > 0 ? (day.completedOnTime / total) * 100 : 0;
+            const latePct = total > 0 ? (day.completedLate / total) * 100 : 0;
+            const pendingPct = total > 0 ? (day.pending / total) * 100 : 0;
 
-                return (
+            return (
+              <div
+                key={day.dateKey}
+                className={`h-full flex flex-col items-center justify-end gap-1 rounded-2xl px-1 py-1.5 ${
+                  day.isToday ? 'bg-[#25282E] border border-[#D7FF3F]' : ''
+                }`}
+                title={`${day.weekdayShort} (${day.dateKey}): ${day.completedOnTime} no dia, ${day.completedLate} tardia(s), ${day.pending} pendente(s)`}
+              >
+                <span className="text-[11px] font-extrabold text-[#FFFFFF] tabular-nums">
+                  {total}
+                </span>
+                <div className="w-full flex-1 flex items-end justify-center">
                   <div
-                    key={day.dateKey}
-                    className="h-full flex flex-col items-center justify-end gap-1.5"
-                    title={`${day.label}: ${day.completedOnTime} no dia, ${day.completedLate} tardia(s), ${day.pending} pendente(s), ${day.rescheduled} reagendada(s)`}
+                    className="w-full max-w-[28px] rounded-t-lg overflow-hidden flex flex-col-reverse bg-[#25282E]"
+                    style={{ height: `${heightPct}%` }}
                   >
-                    <div
-                      className="w-full max-w-[26px] rounded-t-md overflow-hidden flex flex-col-reverse bg-[#22252B]"
-                      style={{ height: `${heightPct}%` }}
-                    >
-                      {total === 0 ? (
-                        <div className="w-full h-full bg-[#22252B]" />
-                      ) : (
-                        <>
-                          {onTimePct > 0 && (
-                            <div
-                              className="w-full bg-[#D7FF3F]"
-                              style={{ height: `${onTimePct}%` }}
-                            />
-                          )}
-                          {latePct > 0 && (
-                            <div
-                              className="w-full bg-amber-400"
-                              style={{ height: `${latePct}%` }}
-                            />
-                          )}
-                          {pendingPct > 0 && (
-                            <div
-                              className="w-full bg-[#5B6270]"
-                              style={{ height: `${pendingPct}%` }}
-                            />
-                          )}
-                        </>
-                      )}
-                    </div>
-                    {periodDays === 7 && (
-                      <span className="text-[10px] text-[#C4CAD4] tabular-nums whitespace-nowrap">
-                        {day.label}
-                      </span>
+                    {total === 0 ? (
+                      <div className="w-full h-full bg-[#25282E]" />
+                    ) : (
+                      <>
+                        {onTimePct > 0 && (
+                          <div
+                            className="w-full bg-[#D7FF3F]"
+                            style={{ height: `${onTimePct}%` }}
+                          />
+                        )}
+                        {latePct > 0 && (
+                          <div
+                            className="w-full bg-amber-300"
+                            style={{ height: `${latePct}%` }}
+                          />
+                        )}
+                        {pendingPct > 0 && (
+                          <div
+                            className="w-full bg-[#4B515C]"
+                            style={{ height: `${pendingPct}%` }}
+                          />
+                        )}
+                      </>
                     )}
                   </div>
-                );
-              })}
-            </div>
-            {periodDays === 30 && (
-              <div className="flex justify-between text-[10px] text-[#A8B0BC] pt-2 tabular-nums">
-                <span>{stats.dailyBreakdown[0]?.label}</span>
-                <span>
-                  {stats.dailyBreakdown[Math.floor(stats.dailyBreakdown.length / 2)]?.label}
+                </div>
+                <span
+                  className={`text-[11px] tabular-nums whitespace-nowrap ${
+                    day.isToday
+                      ? 'font-extrabold text-[#D7FF3F]'
+                      : 'font-semibold text-[#B8BEC8]'
+                  }`}
+                >
+                  {day.weekdayShort}
                 </span>
-                <span>
-                  {stats.dailyBreakdown[stats.dailyBreakdown.length - 1]?.label}
+                <span className="text-[10px] text-[#8E95A2] tabular-nums leading-none">
+                  {day.dayNumber}
                 </span>
               </div>
-            )}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </section>
 
-      {/* Transparent Calculation Explanation */}
-      <section className="bg-[#22252B] rounded-2xl p-4 flex items-start gap-3">
+      {/* Critérios transparentes */}
+      <section className="bg-[#353941] border border-[#454A54] rounded-3xl p-4 flex items-start gap-3">
         <Info className="w-5 h-5 text-[#D7FF3F] shrink-0 mt-0.5" aria-hidden="true" />
-        <div className="space-y-1.5 text-xs text-[#C4CAD4] leading-relaxed">
-          <p className="font-bold text-white">Como os percentuais são calculados</p>
+        <div className="space-y-1.5 text-xs text-[#B8BEC8] leading-relaxed">
+          <p className="font-bold text-[#FFFFFF]">Critérios de cálculo</p>
           <p>
-            A taxa de cumprimento divide o total de ocorrências concluídas (no
-            dia ou tardias) pelo total de ocorrências programadas nos últimos{' '}
-            {periodDays} dias ({stats.completedTotal} ÷ {stats.totalOccurrences} ={' '}
-            {stats.completionRatePercent}%).
+            Cada compromisso conta uma única vez. O percentual divide as ocorrências concluídas pelo total registrado nos últimos {periodDays} dias, arredondado para o inteiro mais próximo ({stats.completedTotal} de {stats.totalOccurrences} = {stats.completionRatePercent}%).
           </p>
           <p>
-            Reagendamentos atualizam a ocorrência existente em vez de criar uma
-            tarefa extra. Pendências de dias anteriores permanecem visíveis até
-            serem concluídas (registradas como tardias) ou reagendadas.
+            Compromissos futuros ainda no prazo não contam como atrasados. Conclusões feitas depois do dia ou horário contam uma vez como concluídas e recebem marcação de tardias. Lembretes avulsos não entram nos cálculos da Evolução.
           </p>
         </div>
       </section>

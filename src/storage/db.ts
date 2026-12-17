@@ -5,10 +5,11 @@ import type {
   OccurrenceRecord,
   PhotoRecord,
   RoutineSeries,
+  StandaloneReminder,
 } from '../types/avitta';
 
 const DB_NAME = 'avitta_local_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'user_settings',
@@ -18,6 +19,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   distractions: [...DEFAULT_DISTRACTIONS],
   onboardingChoice: null,
   examplesActive: false,
+  simpleMode: false,
+  permissionsWizardDone: false,
+  xiaomiGuideDismissed: false,
 };
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -71,6 +75,9 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains('standalone_reminders')) {
+        db.createObjectStore('standalone_reminders', { keyPath: 'id' });
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -101,7 +108,7 @@ function toPersistenceError(err: unknown, fallback: string): Error {
       (err as { code?: number }).code === 1014)
   ) {
     return new StorageQuotaError(
-      'Sem espaço suficiente no navegador para salvar esta operação. Libere espaço em Configurações ou no dispositivo.'
+      'Sem espaço suficiente no dispositivo para salvar esta operação. Libere espaço em Ajustes ou no aparelho.'
     );
   }
   if (err instanceof Error) return err;
@@ -110,6 +117,7 @@ function toPersistenceError(err: unknown, fallback: string): Error {
 
 async function getAllFromStore<T>(storeName: string): Promise<T[]> {
   const db = await openDatabase();
+  if (!db.objectStoreNames.contains(storeName)) return [];
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
     const store = tx.objectStore(storeName);
@@ -229,12 +237,14 @@ export const avittaDb = {
     occurrences: OccurrenceRecord[];
     events: HistoryEvent[];
     settings: AppSettings;
+    standaloneReminders: StandaloneReminder[];
   }> {
-    const [series, occurrences, events, storedSettings] = await Promise.all([
+    const [series, occurrences, events, storedSettings, standaloneReminders] = await Promise.all([
       getAllFromStore<RoutineSeries>('series'),
       getAllFromStore<OccurrenceRecord>('occurrences'),
       getAllFromStore<HistoryEvent>('events'),
       getFromStore<AppSettings>('settings', 'user_settings'),
+      getAllFromStore<StandaloneReminder>('standalone_reminders'),
     ]);
 
     const settings: AppSettings = storedSettings
@@ -246,8 +256,12 @@ export const avittaDb = {
     }
 
     events.sort((a, b) => b.timestamp - a.timestamp);
+    standaloneReminders.sort((a, b) => {
+      if (a.dateKey !== b.dateKey) return a.dateKey.localeCompare(b.dateKey);
+      return a.time.localeCompare(b.time);
+    });
 
-    return { series, occurrences, events, settings };
+    return { series, occurrences, events, settings, standaloneReminders };
   },
 
   async saveSeries(series: RoutineSeries): Promise<void> {
@@ -284,6 +298,14 @@ export const avittaDb = {
 
   async saveSettings(settings: AppSettings): Promise<void> {
     await putInStore('settings', settings);
+  },
+
+  async saveStandaloneReminder(reminder: StandaloneReminder): Promise<void> {
+    await putInStore('standalone_reminders', reminder);
+  },
+
+  async deleteStandaloneReminder(id: string): Promise<void> {
+    await deleteFromStore('standalone_reminders', id);
   },
 
   async commitOccurrenceAndEventsAtomic(
@@ -383,7 +405,14 @@ export const avittaDb = {
   },
 
   async clearAllLocalData(): Promise<void> {
-    const storeNames = ['series', 'occurrences', 'photos', 'events', 'settings'];
+    const storeNames = [
+      'series',
+      'occurrences',
+      'photos',
+      'events',
+      'settings',
+      'standalone_reminders',
+    ];
     await runWriteTransaction(storeNames, (stores, tx) => {
       for (const name of storeNames) {
         attachRequestFailure(stores[name].clear(), tx);

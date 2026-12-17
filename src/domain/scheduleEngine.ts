@@ -49,6 +49,18 @@ export function addDaysToKey(key: string, days: number): string {
   return toLocalDateKey(dt);
 }
 
+export function getMondayOfWeek(dateKey: string): string {
+  const dt = parseLocalDateKey(dateKey);
+  const day = dt.getDay(); // 0=Dom, 1=Seg...
+  const diffToMon = day === 0 ? -6 : 1 - day;
+  return addDaysToKey(dateKey, diffToMon);
+}
+
+export function getWeekDatesMonToSun(referenceDateKey: string): string[] {
+  const mon = getMondayOfWeek(referenceDateKey);
+  return Array.from({ length: 7 }, (_, i) => addDaysToKey(mon, i));
+}
+
 export function getScheduledTimestamp(dateKey: string, timeStr: string): number {
   const [y, m, d] = dateKey.split('-').map(Number);
   const [hh, mm] = timeStr.split(':').map(Number);
@@ -113,6 +125,7 @@ export function parseOccurrenceId(
 export function seriesMatchesDate(series: RoutineSeries, dateKey: string): boolean {
   if (dateKey < series.startDate) return false;
   if (series.endDate && dateKey > series.endDate) return false;
+  if (series.exdates && series.exdates.includes(dateKey)) return false;
 
   if (series.recurrenceType === 'once') {
     return dateKey === series.startDate;
@@ -239,10 +252,6 @@ export function buildResolvedOccurrence(
   };
 }
 
-/**
- * Resolve all active (non-deleted) occurrences whose scheduledDate falls within [fromKey, toKey]
- * without ever duplicating moved occurrences or resurrecting closed series tails.
- */
 export function resolveOccurrencesInRange(
   seriesList: RoutineSeries[],
   occurrenceRecords: OccurrenceRecord[],
@@ -254,10 +263,13 @@ export function resolveOccurrencesInRange(
   const recordMap = new Map(occurrenceRecords.map((r) => [r.id, r]));
   const resultMap = new Map<string, ResolvedOccurrence>();
 
-  // 1. Expand series dates inside [fromKey, toKey]
   for (const series of seriesList) {
     if (series.recurrenceType === 'once') {
-      if (series.startDate >= fromKey && series.startDate <= toKey && (!series.endDate || series.startDate <= series.endDate)) {
+      if (
+        series.startDate >= fromKey &&
+        series.startDate <= toKey &&
+        (!series.endDate || series.startDate <= series.endDate)
+      ) {
         const occId = makeOccurrenceId(series.id, series.startDate);
         const rec = recordMap.get(occId);
         if (!rec?.deleted) {
@@ -294,7 +306,6 @@ export function resolveOccurrencesInRange(
     }
   }
 
-  // 2. Also include valid persisted occurrence records whose scheduledDate falls in [fromKey, toKey]
   for (const rec of occurrenceRecords) {
     if (rec.deleted) continue;
     if (rec.scheduledDate < fromKey || rec.scheduledDate > toKey) continue;
@@ -318,12 +329,6 @@ export function resolveOccurrencesInRange(
 
 const RECURRING_PENDING_LOOKBACK_DAYS = 90;
 
-/**
- * Returns all pending/in-progress occurrences up to today without expanding infinite recurring series:
- * - All single ('once') tasks regardless of age (46 days, >1 year, etc.)
- * - All persisted non-completed records scheduled up to today regardless of age
- * - Unpersisted recurring slots within a bounded lookback window (90 days) up to today
- */
 export function resolveAllPendingUpToNow(
   seriesList: RoutineSeries[],
   occurrenceRecords: OccurrenceRecord[],
@@ -336,7 +341,6 @@ export function resolveAllPendingUpToNow(
   const recordMap = new Map(occurrenceRecords.map((r) => [r.id, r]));
   const resultMap = new Map<string, ResolvedOccurrence>();
 
-  // 1. All 'once' series directly (O(1) per series, works for any age)
   for (const series of seriesList) {
     if (series.recurrenceType === 'once') {
       if (series.endDate && series.startDate > series.endDate) continue;
@@ -350,7 +354,6 @@ export function resolveAllPendingUpToNow(
       continue;
     }
 
-    // 2. Bounded lookback for recurring series slots
     const effectiveStart =
       series.startDate > recurringLookback ? series.startDate : recurringLookback;
     const effectiveEnd =
@@ -375,7 +378,6 @@ export function resolveAllPendingUpToNow(
     }
   }
 
-  // 3. Any persisted pending/in-progress occurrence record of any age scheduled up to today
   for (const rec of occurrenceRecords) {
     if (rec.deleted || rec.status === 'completed') continue;
     if (rec.scheduledDate > todayKey) continue;
@@ -397,9 +399,6 @@ export function resolveAllPendingUpToNow(
   });
 }
 
-/**
- * Direct O(N) lookup by stable occurrence ID independent of pagination or lookback range.
- */
 export function resolveOccurrenceById(
   seriesList: RoutineSeries[],
   occurrenceRecords: OccurrenceRecord[],
@@ -425,12 +424,6 @@ export function resolveOccurrenceById(
   return buildResolvedOccurrence(series, parsed.originalDate, undefined, nowMs);
 }
 
-/**
- * Resolves occurrences for History view:
- * - For bounded periods ('hoje', '7d', '30d'): uses exact range [fromKey, toKey]
- * - For 'tudo': includes all 'once' series of any age, all persisted records of any age,
- *   and recurring series within a bounded 180-day window without expanding infinite series.
- */
 export function resolveHistoryOccurrences(
   seriesList: RoutineSeries[],
   occurrenceRecords: OccurrenceRecord[],
@@ -478,16 +471,36 @@ export function resolveHistoryOccurrences(
   });
 }
 
+export interface WeekBarDay {
+  dateKey: string;
+  weekdayShort: string;
+  dayNumber: string;
+  isToday: boolean;
+  isFuture: boolean;
+  completedTotal: number;
+  completedOnTime: number;
+  completedLate: number;
+  pending: number;
+  total: number;
+}
+
 export interface PeriodStats {
   days: number;
+  startKey: string;
+  todayKey: string;
   totalOccurrences: number;
   completedTotal: number;
   completedOnTime: number;
   completedLate: number;
-  pendingNotCompleted: number;
+  overdueNotCompleted: number;
+  pendingTodayOnTime: number;
+  streakDays: number;
+  completedToday: number;
+  activeSeriesCount: number;
   rescheduledOccurrences: number;
   totalReschedules: number;
   completionRatePercent: number;
+  weekMonToSun: WeekBarDay[];
   dailyBreakdown: Array<{
     dateKey: string;
     label: string;
@@ -501,7 +514,7 @@ export interface PeriodStats {
 export function computePerformanceStats(
   seriesList: RoutineSeries[],
   occurrenceRecords: OccurrenceRecord[],
-  days: 7 | 30,
+  days: number,
   nowMs = Date.now()
 ): PeriodStats {
   const todayKey = toLocalDateKey(new Date(nowMs));
@@ -514,10 +527,19 @@ export function computePerformanceStats(
     nowMs
   );
 
-  const totalOccurrences = occurrences.length;
+  // Deduplicate strictly by occurrence id
+  const uniqueMap = new Map<string, ResolvedOccurrence>();
+  for (const occ of occurrences) {
+    if (!uniqueMap.has(occ.id)) uniqueMap.set(occ.id, occ);
+  }
+  const uniqueList = Array.from(uniqueMap.values());
+
+  const totalOccurrences = uniqueList.length;
   let completedOnTime = 0;
   let completedLate = 0;
-  let pendingNotCompleted = 0;
+  let overdueNotCompleted = 0;
+  let pendingTodayOnTime = 0;
+  let completedToday = 0;
   let rescheduledOccurrences = 0;
   let totalReschedules = 0;
 
@@ -530,7 +552,7 @@ export function computePerformanceStats(
     byDate.set(dk, { completedOnTime: 0, completedLate: 0, pending: 0, rescheduled: 0 });
   }
 
-  for (const occ of occurrences) {
+  for (const occ of uniqueList) {
     const bucket = byDate.get(occ.scheduledDate);
     if (occ.rescheduleCount > 0) {
       rescheduledOccurrences++;
@@ -546,8 +568,18 @@ export function computePerformanceStats(
         completedOnTime++;
         if (bucket) bucket.completedOnTime++;
       }
+      if (
+        occ.scheduledDate === todayKey ||
+        (occ.completedAt !== undefined && toLocalDateKey(new Date(occ.completedAt)) === todayKey)
+      ) {
+        completedToday++;
+      }
     } else {
-      pendingNotCompleted++;
+      if (occ.isOverdue) {
+        overdueNotCompleted++;
+      } else {
+        pendingTodayOnTime++;
+      }
       if (bucket) bucket.pending++;
     }
   }
@@ -555,6 +587,81 @@ export function computePerformanceStats(
   const completedTotal = completedOnTime + completedLate;
   const completionRatePercent =
     totalOccurrences > 0 ? Math.round((completedTotal / totalOccurrences) * 100) : 0;
+
+  // Compute consistency streak (days with >= 1 completed occurrence ending today or yesterday)
+  const lookback90 = resolveOccurrencesInRange(
+    seriesList,
+    occurrenceRecords,
+    addDaysToKey(todayKey, -89),
+    todayKey,
+    nowMs
+  );
+  const completedDates = new Set<string>();
+  for (const o of lookback90) {
+    if (o.status === 'completed') {
+      completedDates.add(o.scheduledDate);
+      if (o.completedAt) {
+        completedDates.add(toLocalDateKey(new Date(o.completedAt)));
+      }
+    }
+  }
+  let streakDays = 0;
+  let cursor = completedDates.has(todayKey) ? todayKey : addDaysToKey(todayKey, -1);
+  for (let i = 0; i < 90; i++) {
+    if (!completedDates.has(cursor)) break;
+    streakDays++;
+    cursor = addDaysToKey(cursor, -1);
+  }
+
+  // Active routine series (excluding closed ones)
+  const activeSeriesCount = seriesList.filter(
+    (s) => !s.endDate || s.endDate >= todayKey
+  ).length;
+
+  // Monday-to-Sunday bar chart for the current week
+  const weekKeys = getWeekDatesMonToSun(todayKey);
+  const weekOccs = resolveOccurrencesInRange(
+    seriesList,
+    occurrenceRecords,
+    weekKeys[0],
+    weekKeys[6],
+    nowMs
+  );
+  const weekByDate = new Map<
+    string,
+    { completedOnTime: number; completedLate: number; pending: number }
+  >();
+  for (const wk of weekKeys) {
+    weekByDate.set(wk, { completedOnTime: 0, completedLate: 0, pending: 0 });
+  }
+  for (const occ of weekOccs) {
+    const b = weekByDate.get(occ.scheduledDate);
+    if (!b) continue;
+    if (occ.status === 'completed') {
+      if (occ.isLate) b.completedLate++;
+      else b.completedOnTime++;
+    } else if (occ.scheduledDate <= todayKey) {
+      b.pending++;
+    }
+  }
+
+  const weekMonToSun: WeekBarDay[] = weekKeys.map((dk) => {
+    const dt = parseLocalDateKey(dk);
+    const counts = weekByDate.get(dk)!;
+    const comp = counts.completedOnTime + counts.completedLate;
+    return {
+      dateKey: dk,
+      weekdayShort: WEEKDAY_NAMES_SHORT[dt.getDay()],
+      dayNumber: String(dt.getDate()).padStart(2, '0'),
+      isToday: dk === todayKey,
+      isFuture: dk > todayKey,
+      completedTotal: comp,
+      completedOnTime: counts.completedOnTime,
+      completedLate: counts.completedLate,
+      pending: counts.pending,
+      total: comp + counts.pending,
+    };
+  });
 
   const dailyBreakdown = Array.from(byDate.entries()).map(([dateKey, counts]) => {
     const dt = parseLocalDateKey(dateKey);
@@ -571,14 +678,21 @@ export function computePerformanceStats(
 
   return {
     days,
+    startKey,
+    todayKey,
     totalOccurrences,
     completedTotal,
     completedOnTime,
     completedLate,
-    pendingNotCompleted,
+    overdueNotCompleted,
+    pendingTodayOnTime,
+    streakDays,
+    completedToday,
+    activeSeriesCount,
     rescheduledOccurrences,
     totalReschedules,
     completionRatePercent,
+    weekMonToSun,
     dailyBreakdown,
   };
 }

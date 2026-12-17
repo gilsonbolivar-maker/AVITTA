@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AVITTA</string>
+    <string name="title_activity_main">AVITTA</string>
+    <string name="package_name">app.avitta.plus</string>
+    <string name="custom_url_scheme">app.avitta.plus</string>
+    <string name="accessibility_service_label">AVITTA — Pausa de distrações</string>
+    <string name="accessibility_service_description">Ajuda a pausar os apps de distração que você escolheu (como Instagram, WhatsApp e TikTok) somente enquanto houver uma tarefa sua no horário ou pendente. O AVITTA não lê o conteúdo das telas nem guarda histórico de apps visitados: só confere o pacote em primeiro plano. Ligações, emergências, tela inicial, configurações e o próprio AVITTA nunca são bloqueados.</string>
+</resources>

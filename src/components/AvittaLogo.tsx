@@ -13,27 +13,28 @@ export const AvittaLogo: React.FC<AvittaLogoProps> = ({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 64 64"
+      viewBox="0 0 512 512"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       aria-hidden="true"
     >
-      <rect width="64" height="64" rx="16" fill="#22252B" />
+      <rect width="512" height="512" rx="112" fill="#111111" />
       <rect
-        x="1.5"
-        y="1.5"
-        width="61"
-        height="61"
-        rx="14.5"
+        x="24"
+        y="24"
+        width="464"
+        height="464"
+        rx="96"
+        fill="#1C1E22"
         stroke="#353941"
-        strokeWidth="2"
+        strokeWidth="8"
       />
       <path
-        d="M32 14L17 50H24.5L27.8 41.5H36.2L39.5 50H47L32 14ZM29.8 35.5L32 29.2L34.2 35.5H29.8Z"
+        d="M256 106L134 396H196L222 330H290L316 396H378L256 106ZM239 278L256 226L273 278H239Z"
         fill="#D7FF3F"
       />
-      <rect x="26.5" y="36.2" width="11" height="2.8" rx="1.4" fill="#D7FF3F" />
+      <rect x="210" y="286" width="92" height="22" rx="11" fill="#D7FF3F" />
     </svg>
   );
 };

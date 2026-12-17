@@ -12,7 +12,8 @@ export function buildOptionalExampleRoutine(): {
     {
       id: 'ex_series_leitura',
       title: 'Exemplo: Leitura focada (15 min)',
-      description: 'Compromisso de demonstração — pode ser removido a qualquer momento.',
+      description:
+        'Compromisso de demonstração (exige foto para concluir e não ativa bloqueio real).',
       startDate: todayKey,
       time: '09:00',
       durationMinutes: 15,
@@ -20,7 +21,7 @@ export function buildOptionalExampleRoutine(): {
       reminderAtTime: true,
       reminder10MinBefore: true,
       evidenceRules: {
-        requirePhoto: false,
+        requirePhoto: true,
         requireText: true,
         requireMinTime: false,
         minMinutes: 5,
@@ -34,9 +35,10 @@ export function buildOptionalExampleRoutine(): {
     {
       id: 'ex_series_caminhada',
       title: 'Exemplo: Caminhada ao ar livre',
-      description: 'Compromisso de demonstração às sextas e sábados com foto.',
+      description:
+        'Compromisso de demonstração às sextas e sábados com foto (não ativa bloqueio real).',
       startDate: todayKey,
-      time: '07:00',
+      time: '17:00',
       durationMinutes: 20,
       priority: 'alta',
       reminderAtTime: true,

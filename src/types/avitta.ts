@@ -28,6 +28,8 @@ export interface RoutineSeries {
   createdAt: number;
   updatedAt: number;
   isExample?: boolean;
+  icsUid?: string; // Identificador de importação local .ics para evitar duplicatas
+  exdates?: string[]; // YYYY-MM-DD excluídos via EXDATE na importação .ics
 }
 
 export interface TimerState {
@@ -158,6 +160,23 @@ export interface PhotoRecord {
   createdAt: number;
 }
 
+export interface UserProfile {
+  name: string;
+  phone: string;
+  email: string;
+  updatedAt: number;
+}
+
+export interface StandaloneReminder {
+  id: string;
+  title: string;
+  dateKey: string; // YYYY-MM-DD
+  time: string; // HH:mm
+  enabled: boolean;
+  createdAt: number;
+  icsUid?: string;
+}
+
 export interface AppSettings {
   id: 'user_settings';
   reminder10MinBeforeGlobal: boolean;
@@ -166,11 +185,26 @@ export interface AppSettings {
   distractions: string[];
   onboardingChoice: 'empty' | 'examples' | null;
   examplesActive: boolean;
+  simpleMode: boolean;
+  userProfile?: UserProfile;
+  permissionsWizardDone?: boolean;
+  xiaomiGuideDismissed?: boolean;
 }
 
-export type AppTab = 'hoje' | 'rotina' | 'desempenho' | 'historico';
+export type AppTab = 'hoje' | 'disciplina' | 'evolucao' | 'historico' | 'ajustes';
+
+export interface OriginContextSnapshot {
+  tab: AppTab;
+  selectedDate: string;
+  filter?: string;
+  scrollY: number;
+  occurrenceId: string;
+  anchorOccurrenceId?: string;
+  fromExternal?: boolean;
+}
+
 export type ActiveOverlay =
   | null
-  | { type: 'configuracoes' }
-  | { type: 'disciplina'; focusOccurrenceId?: string; simulatedApp?: string }
-  | { type: 'execucao'; occurrenceId: string };
+  | { type: 'execucao'; occurrenceId: string }
+  | { type: 'xiaomi_guide' }
+  | { type: 'ics_import' };

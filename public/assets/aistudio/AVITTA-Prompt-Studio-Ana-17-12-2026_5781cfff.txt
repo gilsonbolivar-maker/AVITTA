@@ -1,0 +1,69 @@
+AVITTA | Solicitação de alterações para o Studio | 17/12/2026
+
+Atualize o projeto Android existente conforme a revisão de Ana Viana. Entregue código funcional, testes e instruções de validação em português brasileiro. Esta revisão substitui orientações conflitantes do prompt ATTIVA Pro 2.0. Prioridade máxima para a identidade oficial, troca direta de horário e dia, continuidade do checklist e comprovação por foto.
+
+BASE CORRETA
+
+Use o repositório gilsonbolivar-maker/AVITTA-Plus, ramo android-bloqueio-real, referência 3717a1a. Verifique a revisão atual antes de alterar. A versão informada por Ana é 1.0.2, pacote app.avitta.plus. Não comece pela main antiga. Preserve Capacitor, a integração Android existente, os dados IndexedDB, a origem do WebView e a identidade técnica do pacote. A marca visível passa a ser AVITTA. O arquivo ATTIVA-Pro-2.0.0-beta.1-fonte.zip pertence a outro pacote, br.com.avitta.beta. Use-o apenas como referência de usabilidade. Se a base correta estiver ausente, informe a divergência antes de substituir código.
+
+Use o DOCX de Ana e seus adendos como requisitos. As fotos 2/4 mostram o Início, 3/5 a Disciplina, 6/8 a Evolução e 9 uma tela de pausa de referência. O vídeo demonstra também um comportamento a corrigir. As regras escritas prevalecem sobre rótulos antigos do protótipo. Nunca copie a agenda pessoal de Ana, seus contatos, contagens ou compromissos para usuários reais.
+
+1. REGRA CENTRAL DA CONCLUSÃO
+
+No vídeo, aproximadamente aos 19–23 s, a pessoa confirma a tarefa e cai no Histórico. Aos 34–38 s precisa voltar ao Início e localizar a lista. Elimine esse desvio.
+
+Antes de abrir a execução, guarde aba de origem, data selecionada, filtros, posição de rolagem e identificador da ocorrência. Preserve essa origem mesmo ao passar pelo Modo Disciplina, abrir a câmera e voltar. Ao confirmar, valide a foto e as demais exigências, grave evidência, conclusão e evento de histórico de forma consistente. Só após sucesso, feche a execução e restaure a lista de origem no mesmo ponto. Mantenha a linha visível com selo “Concluída”, atualize a barra e mostre “Tarefa concluída” sem interromper o uso. Se o filtro remover a linha, preserve como âncora o próximo item. No último item, mostre “Tudo feito!” na própria lista. Nunca abra Histórico automaticamente, force a casinha, role para o topo ou inicie outra tarefa. Se a execução começou fora da agenda, sem origem anterior, abra o dia da ocorrência no Início.
+
+Se o armazenamento falhar, mantenha a tarefa pendente e o rascunho recuperável. Bloqueie toques duplicados. Uma ocorrência gera uma conclusão. O Histórico só abre por escolha do usuário.
+
+2. IDENTIDADE, ENTRADA E SIMPLICIDADE
+
+Use AVITTA em toda a interface, sem Plus, ATTIVA ou Pro. Preto #111111 no fundo, grafite #353941 nos cartões, verde-limão #D7FF3F nas ações e branco #FFFFFF no texto principal. Texto preto sobre verde. Reserve vermelho para atrasos e alertas com rótulo. Retire laranja e creme de telas, cabeçalho, logo interno, ajustes, tema, splash, instalador e recursos Android. Preserve o A verde oficial em fundo escuro e confira ícones 192 e 512. Embuta Manrope ExtraBold e Inter localmente, com licenças.
+
+Na abertura exiba logo, “Sua decisão. Sua ação.”, “Não basta lembrar. É preciso cumprir.” e “Uma criação de Ana Viana”. No primeiro uso, solicite nome, telefone e e-mail em formulário curto, com teclados adequados, validação clara e possibilidade de correção. Explique que o perfil fica neste celular, para personalizar a agenda. Cadastro local não equivale a conta remota. Não crie login em servidor nem compartilhe dados com terceiros. Após atualizar, preserve as tarefas e solicite apenas os dados que faltam. Nas aberturas seguintes, entre na agenda sem repetir o cadastro.
+
+Na entrada, apresente o assistente de permissões, com uma decisão por tela. Explique câmera para comprovar, notificações para lembrar e acessibilidade para pausar apps escolhidos. Mostre estado real e o próximo botão. Permita adiar e retomar pelo Início. Não solicite acesso amplo à galeria se basta o seletor do sistema. Não prometa que um toque concede permissões. Não bloqueie a consulta à agenda se houver recusa. A conclusão continua exigindo foto.
+
+3. NAVEGAÇÃO E INÍCIO
+
+Barra inferior fixa na ordem Início, Disciplina, + Nova, Evolução, Histórico e Ajustes. O + é o destaque circular verde elevado e abre a criação sem perder a aba anterior. Use ícones com legenda, alvo de toque de pelo menos 48 px, bom contraste e área segura acima dos gestos do Android. Teste a 320, 360 e 412 px e com texto ampliado. Preserve a criação rápida e revele opções avançadas sob demanda.
+
+No topo, AVITTA, crédito de Ana e sino funcional. Saudação pelo primeiro nome e horário local. Inclua “Você assumiu um compromisso. O AVITTA vai ajudar você a cumprir.” Mostre resumo breve, sete dias selecionáveis com dia da semana e número, dia escolhido destacado, navegação entre semanas, retorno a hoje, contagem de conclusões e barra percentual. Para dia vazio, ofereça criar uma tarefa. Calcule tudo com dados reais.
+
+Uma linha por ocorrência, em ordem de horário, com ícone, título, duração, estado e ações. Não duplique o mesmo compromisso em Pendências, Próxima atividade e Checklist. Identifique atrasos no próprio cartão. Mostre pendências de dias anteriores com data, sem inflar o progresso de hoje. Dê acesso visível a “Configurar bloqueio” se necessário.
+
+4. CRIAÇÃO, TROCA E EVIDÊNCIA
+
+Preserve título, dia, hora, duração de 1 a 720 minutos, prioridade, lembretes, recorrência única, diária, dias úteis ou dias escolhidos. Teste sexta e sábado às 17h. Mostre “Iniciar”, “Trocar horário” e “Trocar dia” diretamente em cada compromisso pendente. Em telas estreitas, quebre a linha. As duas ações abrem o mesmo editor, com foco no campo certo. Permita hora livre e data livre, preserve o outro valor e mostre o resultado antes de salvar. Mantenha “Adiar +30 minutos” como atalho adicional. Para séries, ofereça “Só esta ocorrência” e “Esta e as próximas”. Preserve origem, evidências, notas, cronômetro e conclusões passadas. A troca deve cancelar avisos antigos, recalcular a barreira e não duplicar tarefas. Mantenha confirmação de exclusão separada.
+
+Foto obrigatória em todas as conclusões, inclusive cadastro rápido, avançado, detalhes, checklist, tarefas importadas, exemplos e pendências antigas. Não permita desmarcar a regra. Valide na lógica central de gravação, além da interface. Não aceite imagem fictícia, foto ausente ou referência inválida. Preserve o histórico já concluído. Comece sem exemplos e permita carregá-los e removê-los de forma opcional, sem ativar bloqueio real por demonstrações.
+
+Integre a câmera nativa com autorização contextual, prévia, “Refazer foto” e “Manter foto atual”. Ao cancelar ou falhar, preserve a anterior. Não deixe a caixa “Cumpri o compromisso” substituir a foto. Observação opcional e tempo mínimo configurável. Mostre cronômetro, pausa, retomada e exigências faltantes. Abra a evidência salva pelo Histórico.
+
+5. ALERTAS, DISCIPLINA E AGENDA REAL
+
+Implemente notificações locais Android para dez minutos antes e no horário, conforme as escolhas. Devem operar em segundo plano e com a interface fechada, respeitando as permissões e os limites do aparelho. Tocar no aviso abre a ocorrência correta. Reprograme após edição, troca, recorrência, reinício e mudança de fuso. Cancele após conclusão ou exclusão. Não dispare avisos duplicados ou obsoletos. O sino mostra alertas e permite criar lembretes avulsos, como beber água, sem exigir prova, ativar barreira ou afetar a evolução.
+
+Preserve o bloqueio Android voluntário que Ana já conseguiu ativar. Confira serviço, chave da barreira e seleção antes de exibir “Ativo”. Diferencie serviço autorizado, aguardando horário, bloqueio em vigor, desligado e indisponível. Mostre os apps escolhidos e o motivo da pausa. No navegador, identifique a simulação explicitamente. Retire textos de PWA e instalação via navegador do APK.
+
+Com consentimento e serviço ativo, ao chegar o horário de tarefa pendente, inclusive se o app escolhido já estiver aberto, exiba a pausa. Fechar a interface da agenda não conclui nem libera a tarefa. Recalcule após prova salva ou troca para o futuro. Se houver outra pendência vencida, mantenha a barreira. Saída de emergência de 10 minutos, uma vez por ocorrência, com registro e retomada se ainda pendente. Preserve chamadas, emergências, tela inicial, configurações, recursos de acessibilidade e AVITTA. Permita desligar voluntariamente. Não leia conteúdo das telas nem guarde histórico de apps visitados.
+
+Inclua guia ilustrado dentro do app para Xiaomi 12 Lite, com botões para as telas de sistema disponíveis, verificação ao voltar e ajuda para configurações restritas, início automático e economia de bateria, quando aplicáveis. Valide nomes e imagens no aparelho antes de apresentá-los como definitivos. Explique riscos e permita recusar. Não contorne proteções nem prometa bloqueio absoluto.
+
+Como primeira solução para agenda real, ofereça importação local de calendário .ics com prévia, seleção, horários, fuso, recorrências, exceções e prevenção de duplicatas por identificador e ocorrência. Informe itens incompatíveis, sem descartá-los silenciosamente. Antes de importar, permita distinguir compromisso de simples lembrete. Avalie Google Agenda como etapa separada. Não chame importação pontual de sincronização automática.
+
+6. EVOLUÇÃO, HISTÓRICO E AJUSTES
+
+Reproduza “Minha evolução” com percentual em destaque, seis indicadores e gráfico de barras de segunda a domingo com valores e dia atual destacado. Mostre total de tarefas registradas no período, concluídas, atrasadas ainda não cumpridas, dias de constância, concluídas hoje e tarefas ativas na rotina. Explique critérios e períodos. Conte ocorrências únicas. Não trate tarefas futuras como atrasos. Conclusões tardias contam uma vez como concluídas e recebem marcação própria. Exemplo de validação do arredondamento do protótipo: 56 de 58 corresponde a 97%. Não fixe esses números.
+
+Histórico com filtros de 7 e 30 dias, concluídas, tardias, reagendadas, pendentes, não cumpridas e saídas de emergência. Permita consultar fotos, motivos e mudanças de data. Em Ajustes, inclua perfil, permissões, apps selecionados, lembretes, importação, “Sobre o AVITTA” em linguagem simples e “Apagar todos os dados locais” com confirmação. Ao apagar, remova também fotos, perfil e preferências, cancele alertas e pare o bloqueio. Não altere a agenda externa.
+
+7. ENTREGA E LIMITES
+
+Preserve o uso local e offline. Não envie fotos ou dados pessoais a servidores. Antes de futura sincronização ou acompanhamento por terceiros, definir consentimento, política de privacidade, revogação e exclusão, com revisão de LGPD. Nada de textos internos de desenvolvimento nas telas.
+
+Execute testes automatizados e entregue um roteiro para Xiaomi 12 Lite. Diferencie implementado, testado em navegador, testado no Android físico e pendente. Não trate uma simulação como prova de funcionamento nativo. Se o ambiente for apenas web, entregue as alterações web e indique com precisão o que ainda exige projeto Android e aparelho físico.
+
+Entregue código-fonte, instruções e resumo por item para Ana em cada teste. Preserve o pacote, incremente a versão e confira compatibilidade do certificado antes de atualizar. Não desinstale a versão da Ana para resolver conflito de assinatura. Planeje migração segura dos dados se necessário. Distribuição comercial somente em release assinada, com controle das chaves e contas de publicação de Ana Viana. Não inclua segredos no código nem publique automaticamente. Trate iPhone como fase posterior, sujeita às autorizações Apple para Family Controls.
+
+Teste prioritário de aceite: em uma lista longa, selecione outro dia, role até o meio, abra uma tarefa e tente concluir sem foto. Deve permanecer pendente. Registre a foto e confirme. A mesma aba, dia, filtros e posição devem permanecer visíveis, com o contador atualizado e o próximo item acessível. Repita na última tarefa e em uma tarefa aberta pelo alerta. Verifique depois, manualmente, que o Histórico recebeu uma única conclusão.

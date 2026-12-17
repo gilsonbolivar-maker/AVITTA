@@ -25,6 +25,7 @@ export interface SeriesInput {
   title: string;
   description?: string;
   startDate: string;
+  endDate?: string;
   time: string;
   durationMinutes: number;
   priority: PriorityLevel;
@@ -33,6 +34,7 @@ export interface SeriesInput {
   evidenceRules: EvidenceRules;
   recurrenceType: RecurrenceType;
   weekdays: number[];
+  icsUid?: string;
 }
 
 export interface CompletionResult {
@@ -82,6 +84,17 @@ export function hasExecutionState(rec: OccurrenceRecord): boolean {
   );
 }
 
+function enforcePhotoRule(rules: EvidenceRules): EvidenceRules {
+  return {
+    ...rules,
+    requirePhoto: true,
+  };
+}
+
+function isValidPhotoBlob(blob: unknown): blob is Blob {
+  return Boolean(blob && typeof (blob as Blob).size === 'number' && (blob as Blob).size > 0);
+}
+
 export async function opCreateSeries(
   input: SeriesInput,
   now = Date.now()
@@ -91,12 +104,13 @@ export async function opCreateSeries(
     title: input.title.trim(),
     description: input.description?.trim() || undefined,
     startDate: input.startDate,
+    endDate: input.endDate,
     time: input.time,
     durationMinutes: input.durationMinutes,
     priority: input.priority,
     reminderAtTime: input.reminderAtTime,
     reminder10MinBefore: input.reminder10MinBefore,
-    evidenceRules: { ...input.evidenceRules },
+    evidenceRules: enforcePhotoRule(input.evidenceRules),
     recurrenceType: input.recurrenceType,
     weekdays:
       input.recurrenceType === 'weekly'
@@ -104,6 +118,7 @@ export async function opCreateSeries(
         : [0, 1, 2, 3, 4, 5, 6],
     createdAt: now,
     updatedAt: now,
+    icsUid: input.icsUid,
   };
 
   const evt: HistoryEvent = {
@@ -137,7 +152,10 @@ export async function opSaveDraftEvidence(
   let newPhoto: PhotoRecord | undefined;
   const deletePhotoIds: string[] = [];
 
-  if (draft.photoBlob) {
+  if (draft.photoBlob !== undefined) {
+    if (!isValidPhotoBlob(draft.photoBlob)) {
+      throw new Error('A foto capturada está vazia ou inválida. Tente fotografar novamente.');
+    }
     nextPhotoId = genId(`photo_${occ.id}`);
     newPhoto = {
       id: nextPhotoId,
@@ -196,28 +214,32 @@ export async function opConfirmCompletion(
   let newPhoto: PhotoRecord | undefined;
   const deletePhotoIds: string[] = [];
 
-  if (payload?.photoBlob) {
-    const newPhotoId = genId(`photo_${occ.id}`);
-    newPhoto = {
-      id: newPhotoId,
-      occurrenceId: occ.id,
-      blob: payload.photoBlob,
-      mimeType: photoMimeType,
-      sizeBytes: payload.photoBlob.size,
-      createdAt: now,
-    };
-    if (
-      previousDraftPhotoId &&
-      previousDraftPhotoId !== newPhotoId &&
-      !isPhotoReferencedElsewhere(previousDraftPhotoId, allOccurrences, occ.id, true)
-    ) {
-      deletePhotoIds.push(previousDraftPhotoId);
+  if (payload?.photoBlob !== undefined) {
+    if (!isValidPhotoBlob(payload.photoBlob)) {
+      photoId = undefined;
+    } else {
+      const newPhotoId = genId(`photo_${occ.id}`);
+      newPhoto = {
+        id: newPhotoId,
+        occurrenceId: occ.id,
+        blob: payload.photoBlob,
+        mimeType: photoMimeType,
+        sizeBytes: payload.photoBlob.size,
+        createdAt: now,
+      };
+      if (
+        previousDraftPhotoId &&
+        previousDraftPhotoId !== newPhotoId &&
+        !isPhotoReferencedElsewhere(previousDraftPhotoId, allOccurrences, occ.id, true)
+      ) {
+        deletePhotoIds.push(previousDraftPhotoId);
+      }
+      photoId = newPhotoId;
+      photoSizeBytes = payload.photoBlob.size;
     }
-    photoId = newPhotoId;
-    photoSizeBytes = payload.photoBlob.size;
   } else if (photoId) {
     const storedPhoto = await avittaDb.getPhoto(photoId);
-    if (storedPhoto) {
+    if (storedPhoto && isValidPhotoBlob(storedPhoto.blob) && storedPhoto.sizeBytes > 0) {
       photoMimeType = storedPhoto.mimeType;
       photoSizeBytes = storedPhoto.sizeBytes;
     } else {
@@ -225,11 +247,14 @@ export async function opConfirmCompletion(
     }
   }
 
-  const validation = validateEvidenceForCompletion(occ.evidenceRules, {
-    hasPhoto: Boolean(photoId),
-    noteText,
-    elapsedMs,
-  });
+  const validation = validateEvidenceForCompletion(
+    enforcePhotoRule(occ.evidenceRules),
+    {
+      hasPhoto: Boolean(photoId),
+      noteText,
+      elapsedMs,
+    }
+  );
 
   if (!validation.valid) {
     return {
@@ -272,7 +297,7 @@ export async function opConfirmCompletion(
     taskTitle: occ.title,
     type: 'evidence_saved',
     timestamp: now,
-    message: `Evidência salva localmente${photoId ? ' com foto' : ''}${
+    message: `Evidência salva localmente com foto${
       noteText.trim() ? ' e observação' : ''
     }.`,
     isExample: occ.isExample,
@@ -295,7 +320,6 @@ export async function opConfirmCompletion(
     isExample: occ.isExample,
   };
 
-  // Atomic multi-store commit: only succeeds when tx.oncomplete fires
   await avittaDb.commitOccurrenceAndEventsAtomic({
     occurrence: completedRecord,
     events: [evtEvidence, evtCompleted],
@@ -328,6 +352,8 @@ export async function opUpdateSeriesWithScope(
     return { nextSeries: seriesList, nextOccurrences: occurrences, addedEvents: [] };
   }
 
+  const enforcedRules = enforcePhotoRule(input.evidenceRules);
+
   if (scope === 'single' && pivotOccurrence) {
     const existing = occurrences.find((o) => o.id === pivotOccurrence.id);
     const base = existing ?? createEmptyOccurrenceRecord(pivotOccurrence);
@@ -342,7 +368,7 @@ export async function opUpdateSeriesWithScope(
       priorityOverride: input.priority,
       reminderAtTimeOverride: input.reminderAtTime,
       reminder10MinBeforeOverride: input.reminder10MinBefore,
-      evidenceRulesOverride: { ...input.evidenceRules },
+      evidenceRulesOverride: enforcedRules,
       scheduledDate: input.startDate,
       scheduledTime: input.time,
       rescheduleCount:
@@ -385,7 +411,6 @@ export async function opUpdateSeriesWithScope(
     };
   }
 
-  // Scope: "Esta e as próximas" (or editing series directly)
   const pivotDate = pivotOccurrence?.originalDate ?? targetSeries.startDate;
   const shouldSplit =
     Boolean(pivotOccurrence) &&
@@ -405,12 +430,13 @@ export async function opUpdateSeriesWithScope(
       title: input.title.trim(),
       description: input.description?.trim() || undefined,
       startDate: newStartDate,
+      endDate: input.endDate,
       time: input.time,
       durationMinutes: input.durationMinutes,
       priority: input.priority,
       reminderAtTime: input.reminderAtTime,
       reminder10MinBefore: input.reminder10MinBefore,
-      evidenceRules: { ...input.evidenceRules },
+      evidenceRules: enforcedRules,
       recurrenceType: input.recurrenceType,
       weekdays:
         input.recurrenceType === 'weekly'
@@ -419,14 +445,13 @@ export async function opUpdateSeriesWithScope(
       createdAt: now,
       updatedAt: now,
       isExample: targetSeries.isExample,
+      icsUid: targetSeries.icsUid,
     };
 
     const saveOccurrences: OccurrenceRecord[] = [];
     const deleteOccurrenceIds: string[] = [];
     const updatePhotos: PhotoRecord[] = [];
 
-    // Preserve execution state (timer, draft photo, note, emergency exit) of pivotOccurrence and
-    // any non-completed records on/after pivotDate by migrating or keeping them cleanly without duplication.
     const tailRecords = occurrences.filter(
       (o) =>
         o.seriesId === targetSeries.id &&
@@ -453,7 +478,6 @@ export async function opUpdateSeriesWithScope(
               rec.scheduledTime !== rec.originalTime
                 ? rec.scheduledTime
                 : newSeries.time,
-            // Clear stale overrides that belong to the edited rule unless individually customized
             titleOverride: undefined,
             descriptionOverride: undefined,
             durationOverride: undefined,
@@ -541,18 +565,18 @@ export async function opUpdateSeriesWithScope(
     };
   }
 
-  // In-place update (editing from startDate or series rule directly)
   const updatedSeries: RoutineSeries = {
     ...targetSeries,
     title: input.title.trim(),
     description: input.description?.trim() || undefined,
     startDate: input.startDate,
+    endDate: input.endDate,
     time: input.time,
     durationMinutes: input.durationMinutes,
     priority: input.priority,
     reminderAtTime: input.reminderAtTime,
     reminder10MinBefore: input.reminder10MinBefore,
-    evidenceRules: { ...input.evidenceRules },
+    evidenceRules: enforcedRules,
     recurrenceType: input.recurrenceType,
     weekdays:
       input.recurrenceType === 'weekly'
@@ -679,7 +703,6 @@ export async function opRescheduleOccurrence(
     };
   }
 
-  // Scope: "Esta e as próximas" on recurring series
   const effectiveWeekdays =
     targetSeries.recurrenceType === 'weekly'
       ? [...(updatedWeekdays ?? targetSeries.weekdays)].sort((a, b) => a - b)
@@ -714,7 +737,7 @@ export async function opRescheduleOccurrence(
       ...targetSeries,
       id: genId('ser'),
       startDate: newDate,
-      endDate: undefined,
+      endDate: targetSeries.endDate,
       time: newTime,
       weekdays: effectiveWeekdays,
       createdAt: now,
@@ -724,8 +747,6 @@ export async function opRescheduleOccurrence(
     saveSeries.push(closedOld, newSeries);
     targetSeriesForEvent = newSeries;
 
-    // Clean up non-completed tail records from oldSeries on or after pivot originalDate,
-    // migrating the active occurrence's execution state to newSeries at newDate/newTime.
     const tailRecords = occurrences.filter(
       (o) =>
         o.seriesId === targetSeries.id &&
@@ -799,7 +820,6 @@ export async function opRescheduleOccurrence(
       }
     }
 
-    // Remove non-completed orphaned records left before newDate when startDate moves forward
     for (const o of occurrences) {
       if (
         o.seriesId === targetSeries.id &&
@@ -959,7 +979,6 @@ export async function opDeleteWithScope(
     };
   }
 
-  // Delete entire series
   const relatedOccs = occurrences.filter((o) => o.seriesId === seriesId);
   const deleteOccurrenceIds = relatedOccs.map((o) => o.id);
   const deletePhotoIds: string[] = [];

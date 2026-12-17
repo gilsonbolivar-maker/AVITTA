@@ -23,6 +23,10 @@ export interface EvidenceValidationResult {
   missingReasons: string[];
 }
 
+/**
+ * Foto é SEMPRE obrigatória para todas as novas conclusões (incluindo rápidas,
+ * avançadas, importadas, exemplos e pendências antigas).
+ */
 export function validateEvidenceForCompletion(
   rules: EvidenceRules,
   params: {
@@ -33,7 +37,7 @@ export function validateEvidenceForCompletion(
 ): EvidenceValidationResult {
   const missingReasons: string[] = [];
 
-  if (rules.requirePhoto && !params.hasPhoto) {
+  if (!params.hasPhoto) {
     missingReasons.push('Falta registrar a foto obrigatória pela câmera.');
   }
 
@@ -73,11 +77,10 @@ export function validateOccurrenceChecklistCompletion(
 }
 
 export function describeEvidenceRequirements(rules: EvidenceRules): string {
-  const parts: string[] = [];
-  if (rules.requirePhoto) parts.push('Foto');
+  const parts: string[] = ['Foto'];
   if (rules.requireText) parts.push('Observação');
   if (rules.requireMinTime) parts.push(`Tempo mín. ${rules.minMinutes} min`);
-  return parts.length > 0 ? parts.join(' + ') : 'Sem evidência configurada';
+  return parts.join(' + ');
 }
 
 export async function compressImageToBlob(
@@ -122,7 +125,7 @@ export async function compressImageToBlob(
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (result) => {
-          if (result) resolve(result);
+          if (result && result.size > 0) resolve(result);
           else reject(new Error('Falha ao comprimir foto.'));
         },
         'image/jpeg',

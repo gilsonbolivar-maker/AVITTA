@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { buildOptionalExampleRoutine } from '../src/data/exampleData';
 import {
   opActivateEmergencyExit,
   opConfirmCompletion,
@@ -9,8 +10,16 @@ import {
   opUpdateSeriesWithScope,
 } from '../src/domain/avittaOperations';
 import { validateOccurrenceChecklistCompletion } from '../src/domain/evidenceRules';
+import { parseIcsCalendar } from '../src/domain/icsParser';
+import {
+  getMissingProfileFields,
+  validateUserProfile,
+} from '../src/domain/profileValidation';
+import { buildQuickSeriesInput } from '../src/domain/quickTask';
 import {
   addDaysToKey,
+  computePerformanceStats,
+  createEmptyOccurrenceRecord,
   getNextMatchingDates,
   makeOccurrenceId,
   resolveAllPendingUpToNow,
@@ -19,6 +28,7 @@ import {
   resolveOccurrencesInRange,
   toLocalDateKey,
 } from '../src/domain/scheduleEngine';
+import { buildBlockerWindows } from '../src/services/nativeBlocker';
 import {
   evaluateActiveReminders,
   makeReminderKey,
@@ -34,6 +44,7 @@ import type {
   OccurrenceRecord,
   ResolvedOccurrence,
   RoutineSeries,
+  StandaloneReminder,
 } from '../src/types/avitta';
 
 // ============================================================================
@@ -319,8 +330,17 @@ async function runTests() {
     const occ = resolveOccurrencesInRange([s1], [], '2026-12-16', '2026-12-16', now)[0];
     assert.ok(occ);
 
-    // Save draft note
-    const draftRes = await opSaveDraftEvidence(occ, [], { note: 'Rascunho importante' }, now + 1000);
+    // Save draft note + mandatory photo
+    const draftRes = await opSaveDraftEvidence(
+      occ,
+      [],
+      {
+        note: 'Rascunho importante',
+        photoBlob: new Blob(['foto-1a'], { type: 'image/jpeg' }),
+        photoMimeType: 'image/jpeg',
+      },
+      now + 1000
+    );
 
     // Inject abort AFTER req.onsuccess on the completion transaction
     mockIdb.nextWriteFailure = {
@@ -345,6 +365,7 @@ async function runTests() {
     assert.ok(reloadedOcc);
     assert.equal(reloadedOcc.status, 'pending', 'Tarefa deve permanecer pendente após aborto');
     assert.equal(reloadedOcc.evidenceDraft?.note, 'Rascunho importante', 'Rascunho deve ser preservado');
+    assert.equal(reloadedOcc.evidenceDraft?.photoId, draftRes.photoId, 'Foto do rascunho deve permanecer salva');
     assert.equal(
       reloaded.events.filter((e) => e.type === 'completed' || e.type === 'evidence_saved').length,
       0,
@@ -364,7 +385,7 @@ async function runTests() {
         reminderAtTime: true,
         reminder10MinBefore: true,
         evidenceRules: {
-          requirePhoto: false,
+          requirePhoto: true,
           requireText: true,
           requireMinTime: false,
           minMinutes: 1,
@@ -376,7 +397,16 @@ async function runTests() {
     );
 
     const occ = resolveOccurrencesInRange([s1], [], '2026-12-16', '2026-12-16', now)[0];
-    const draftRes = await opSaveDraftEvidence(occ, [], { note: 'Capítulo 3 concluído' }, now + 500);
+    const draftRes = await opSaveDraftEvidence(
+      occ,
+      [],
+      {
+        note: 'Capítulo 3 concluído',
+        photoBlob: new Blob(['foto-1b'], { type: 'image/jpeg' }),
+        photoMimeType: 'image/jpeg',
+      },
+      now + 500
+    );
 
     mockIdb.nextWriteFailure = { type: 'quota_exceeded_on_write' };
 
@@ -395,6 +425,7 @@ async function runTests() {
     const reloadedOcc = resolveOccurrenceById(reloaded.series, reloaded.occurrences, occ.id, now + 2000);
     assert.equal(reloadedOcc?.status, 'pending');
     assert.equal(reloadedOcc?.evidenceDraft?.note, 'Capítulo 3 concluído');
+    assert.equal(reloadedOcc?.evidenceDraft?.photoId, draftRes.photoId);
     assert.equal(reloaded.events.filter((e) => e.type === 'completed').length, 0);
   });
 
@@ -410,7 +441,7 @@ async function runTests() {
         reminderAtTime: false,
         reminder10MinBefore: false,
         evidenceRules: {
-          requirePhoto: false,
+          requirePhoto: true,
           requireText: true,
           requireMinTime: false,
           minMinutes: 1,
@@ -422,13 +453,27 @@ async function runTests() {
     );
 
     const occ = resolveOccurrencesInRange([s1], [], '2026-12-16', '2026-12-16', now)[0];
-    const first = await opConfirmCompletion(occ, [], { note: 'Feito 20min' }, now + 5000);
+    const first = await opConfirmCompletion(
+      occ,
+      [],
+      {
+        note: 'Feito 20min',
+        photoBlob: new Blob(['foto-1c'], { type: 'image/jpeg' }),
+        photoMimeType: 'image/jpeg',
+      },
+      now + 5000
+    );
     assert.equal(first.ok, true);
     assert.ok(first.updatedOccurrence);
 
     // Second attempt against updated occurrences
     const resolvedAfterFirst = resolveOccurrenceById([s1], [first.updatedOccurrence], occ.id, now + 6000)!;
-    const second = await opConfirmCompletion(resolvedAfterFirst, [first.updatedOccurrence], { note: 'Feito 20min' }, now + 6000);
+    const second = await opConfirmCompletion(
+      resolvedAfterFirst,
+      [first.updatedOccurrence],
+      { note: 'Feito 20min' },
+      now + 6000
+    );
     assert.equal(second.ok, false);
 
     const reloaded = await simulateReload();
@@ -832,7 +877,16 @@ async function runTests() {
 
     // 19/12 completed
     const occ19 = resolveOccurrenceById([walk], occs, makeOccurrenceId(walk.id, '2026-12-19'), now + 200)!;
-    const comp19 = await opConfirmCompletion(occ19, occs, { note: 'Concluída 19/12' }, now + 300);
+    const comp19 = await opConfirmCompletion(
+      occ19,
+      occs,
+      {
+        note: 'Concluída 19/12',
+        photoBlob: new Blob(['foto-19'], { type: 'image/jpeg' }),
+        photoMimeType: 'image/jpeg',
+      },
+      now + 300
+    );
     occs = [...occs, comp19.updatedOccurrence!];
 
     // 20/12 and 21/12 had drafts/in_progress records in the tail
@@ -1095,7 +1149,16 @@ async function runTests() {
 
     // Late completion on 46-day task without duplication
     const direct46 = resolveOccurrenceById(resched46.nextSeries, resched46.nextOccurrences, id46, now + 300)!;
-    const comp46 = await opConfirmCompletion(direct46, resched46.nextOccurrences, { note: 'Concluída com atraso' }, now + 400);
+    const comp46 = await opConfirmCompletion(
+      direct46,
+      resched46.nextOccurrences,
+      {
+        note: 'Concluída com atraso',
+        photoBlob: new Blob(['foto-46'], { type: 'image/jpeg' }),
+        photoMimeType: 'image/jpeg',
+      },
+      now + 400
+    );
     assert.equal(comp46.ok, true);
     assert.equal(comp46.updatedOccurrence?.isLate, true);
 
@@ -1112,6 +1175,371 @@ async function runTests() {
     assert.equal(matching46.length, 1, 'Conclusão tardia não deve duplicar ocorrência');
     assert.equal(matching46[0].status, 'completed');
     assert.equal(matching46[0].isLate, true);
+  });
+
+  await test('7. Modo simples: "Só hoje", "Todo dia" e "Seg a sex" geram as ocorrências certas', async () => {
+    const today = '2026-12-16'; // quarta-feira
+    const now = localTimestamp(today, '08:00');
+    const base = { title: '  Caminhar  ', time: '18:00', todayKey: today, reminderAtTime: true, reminder10MinBefore: true };
+    const from = today;
+    const to = addDaysToKey(today, 6); // qua..ter (inclui sáb e dom)
+
+    const once = await opCreateSeries(buildQuickSeriesInput({ ...base, repeat: 'hoje' }), now);
+    assert.equal(once.series.title, 'Caminhar');
+    assert.equal(once.series.evidenceRules.requirePhoto, true, 'Prova padrão deve ser foto');
+    assert.deepEqual(
+      resolveOccurrencesInRange([once.series], [], from, to, now).map((o) => o.scheduledDate),
+      [today]
+    );
+
+    const daily = await opCreateSeries(buildQuickSeriesInput({ ...base, repeat: 'todo_dia' }), now);
+    assert.equal(resolveOccurrencesInRange([daily.series], [], from, to, now).length, 7);
+
+    const weekdays = await opCreateSeries(buildQuickSeriesInput({ ...base, repeat: 'dias_uteis' }), now);
+    const dates = resolveOccurrencesInRange([weekdays.series], [], from, to, now).map((o) => o.scheduledDate);
+    assert.deepEqual(dates, ['2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21', '2026-12-22']);
+    assert.ok(resolveOccurrencesInRange([weekdays.series], [], from, to, now).every((o) => o.scheduledTime === '18:00'));
+  });
+
+  // --------------------------------------------------------------------------
+  // 8. Bloqueio real (Android): janelas enviadas ao serviço de Acessibilidade
+  // --------------------------------------------------------------------------
+  await test('8. Bloqueio real: bloqueia no horário, respeita saída de emergência e ignora concluídas', async () => {
+    const today = '2026-12-16';
+    const created = await opCreateSeries(
+      buildQuickSeriesInput({ title: 'Estudar', time: '18:00', todayKey: today, repeat: 'todo_dia', reminderAtTime: true, reminder10MinBefore: true }),
+      localTimestamp(today, '08:00')
+    );
+    const series = [created.series];
+    const isBlocked = (windows: ReturnType<typeof buildBlockerWindows>, now: number) =>
+      windows.some((w) => w.start <= now && now >= w.exitUntil);
+
+    // 08:00: tarefa ainda não chegou. Nada bloqueado, mas o Android já recebe hoje + 7 dias.
+    const morning = localTimestamp(today, '08:00');
+    const w1 = buildBlockerWindows(series, [], morning);
+    assert.equal(w1.length, 8);
+    assert.equal(isBlocked(w1, morning), false);
+    // Mesmo com o AVITTA fechado, às 18:00 o Android passa a bloquear com os dados enviados de manhã.
+    assert.equal(isBlocked(w1, localTimestamp(today, '18:00')), true);
+    assert.equal(w1[0].title, 'Estudar');
+
+    // 18:05 com saída de emergência de 10 min: liberado até 18:15, bloqueado depois.
+    const at1805 = localTimestamp(today, '18:05');
+    const todayOcc = resolveOccurrencesInRange(series, [], today, today, at1805)[0];
+    const withExit: OccurrenceRecord = {
+      ...createEmptyOccurrenceRecord(todayOcc),
+      emergencyExitUsed: true,
+      emergencyExitUntil: at1805 + 10 * 60_000,
+    };
+    const w2 = buildBlockerWindows(series, [withExit], at1805);
+    assert.equal(isBlocked(w2, at1805), false);
+    assert.equal(isBlocked(w2, localTimestamp(today, '18:16')), true);
+
+    // Concluída: some da lista e não bloqueia mais.
+    const done: OccurrenceRecord = { ...withExit, status: 'completed', completedAt: at1805 };
+    const w3 = buildBlockerWindows(series, [done], localTimestamp(today, '18:20'));
+    assert.equal(w3.length, 7);
+    assert.equal(isBlocked(w3, localTimestamp(today, '18:20')), false);
+  });
+
+  // --------------------------------------------------------------------------
+  // 9. Foto obrigatória aplicada centralmente em todos os fluxos + rejeição de 0 byte
+  // --------------------------------------------------------------------------
+  await test('9. Foto obrigatória é imposta na criação, edição, exemplos e conclusão (inclusive contra blob vazio)', async () => {
+    const today = '2026-12-16';
+    const now = localTimestamp(today, '08:00');
+
+    // Tentativa de criar série com requirePhoto: false deve resultar em requirePhoto: true
+    const { series: s1 } = await opCreateSeries(
+      {
+        title: 'Tarefa sem foto solicitada',
+        startDate: today,
+        time: '09:00',
+        durationMinutes: 20,
+        priority: 'alta',
+        reminderAtTime: true,
+        reminder10MinBefore: true,
+        evidenceRules: {
+          requirePhoto: false,
+          requireText: false,
+          requireMinTime: false,
+          minMinutes: 1,
+        },
+        recurrenceType: 'once',
+        weekdays: [],
+      },
+      now
+    );
+    assert.equal(s1.evidenceRules.requirePhoto, true);
+
+    // Exemplos e criação rápida também sempre exigem foto
+    const quick = buildQuickSeriesInput({
+      title: 'Rápida',
+      time: '10:00',
+      todayKey: today,
+      repeat: 'hoje',
+      reminderAtTime: true,
+      reminder10MinBefore: true,
+    });
+    assert.equal(quick.evidenceRules.requirePhoto, true);
+
+    const exampleRoutine = buildOptionalExampleRoutine();
+    assert.ok(exampleRoutine.series.every((s) => s.evidenceRules.requirePhoto === true));
+
+    // Mesmo se um registro legado antigo vier com requirePhoto: false, conclusão exige foto válida > 0 bytes
+    const legacySeries: RoutineSeries = {
+      ...s1,
+      id: 'ser_legacy',
+      evidenceRules: {
+        requirePhoto: false,
+        requireText: false,
+        requireMinTime: false,
+        minMinutes: 1,
+      },
+    };
+    const legacyOcc = resolveOccurrencesInRange([legacySeries], [], today, today, now)[0];
+
+    const missingPhoto = await opConfirmCompletion(legacyOcc, [], { note: 'Só texto' }, now + 500);
+    assert.equal(missingPhoto.ok, false);
+    assert.ok(missingPhoto.missingReasons?.some((r) => r.toLowerCase().includes('foto')));
+
+    const checklistBlocked = validateOccurrenceChecklistCompletion(legacyOcc, now + 500);
+    assert.equal(checklistBlocked.valid, false);
+
+    // Blob vazio (0 bytes) deve ser recusado
+    const emptyBlobRes = await opConfirmCompletion(
+      legacyOcc,
+      [],
+      { photoBlob: new Blob([], { type: 'image/jpeg' }), photoMimeType: 'image/jpeg' },
+      now + 600
+    );
+    assert.equal(emptyBlobRes.ok, false);
+    assert.ok(emptyBlobRes.missingReasons?.some((r) => r.toLowerCase().includes('foto')));
+
+    await assert.rejects(() =>
+      opSaveDraftEvidence(
+        legacyOcc,
+        [],
+        { photoBlob: new Blob([], { type: 'image/jpeg' }), photoMimeType: 'image/jpeg' },
+        now + 700
+      )
+    );
+
+    // Foto válida conclui normalmente
+    const validRes = await opConfirmCompletion(
+      legacyOcc,
+      [],
+      { photoBlob: new Blob(['bytes-reais'], { type: 'image/jpeg' }), photoMimeType: 'image/jpeg' },
+      now + 800
+    );
+    assert.equal(validRes.ok, true);
+  });
+
+  // --------------------------------------------------------------------------
+  // 10. Evolução (KPIs + Seg–Dom) e lembretes avulsos separados das métricas/bloqueio
+  // --------------------------------------------------------------------------
+  await test('10. Evolução calcula 56/58=97%, semana Seg–Dom, ignora futuras como atraso e isola lembretes avulsos', async () => {
+    const start = '2026-10-18';
+    const today = '2026-12-16'; // Quarta-feira (58 dias atrás = 2026-10-20 -> 58 dias de 19/10..15/12 etc.)
+    const rangeStart = addDaysToKey(today, -57); // exatos 58 dias até hoje inclusive
+    const now = localTimestamp(today, '10:00');
+
+    const { series: daily } = await opCreateSeries(
+      {
+        title: 'Rotina diária',
+        startDate: rangeStart,
+        endDate: addDaysToKey(today, 3), // inclui 3 dias futuros após hoje
+        time: '08:00',
+        durationMinutes: 15,
+        priority: 'media',
+        reminderAtTime: true,
+        reminder10MinBefore: true,
+        evidenceRules: {
+          requirePhoto: true,
+          requireText: false,
+          requireMinTime: false,
+          minMinutes: 1,
+        },
+        recurrenceType: 'daily',
+        weekdays: [0, 1, 2, 3, 4, 5, 6],
+      },
+      localTimestamp(rangeStart, '07:00')
+    );
+
+    // Cria 56 conclusões nos primeiros 56 dias (55 no prazo + 1 com atraso) e deixa ontem e hoje pendentes
+    const occs: OccurrenceRecord[] = [];
+    for (let i = 0; i < 56; i++) {
+      const dk = addDaysToKey(rangeStart, i);
+      const completedAt =
+        i === 0 ? localTimestamp(addDaysToKey(dk, 1), '09:00') : localTimestamp(dk, '08:10');
+      occs.push({
+        id: makeOccurrenceId(daily.id, dk),
+        seriesId: daily.id,
+        originalDate: dk,
+        originalTime: '08:00',
+        scheduledDate: dk,
+        scheduledTime: '08:00',
+        status: 'completed',
+        completedAt,
+        isLate: i === 0,
+        rescheduleCount: 0,
+        timerState: { accumulatedMs: 60_000, runningSince: null },
+        emergencyExitUsed: false,
+      });
+    }
+
+    // Adiciona um lembrete avulso para hoje — NÃO deve entrar em Evolução nem em Bloqueio
+    const reminder: StandaloneReminder = {
+      id: 'rem_test_1',
+      title: 'Beber água',
+      dateKey: today,
+      time: '09:00',
+      enabled: true,
+      createdAt: now,
+    };
+    await avittaDb.saveStandaloneReminder(reminder);
+    const reloaded = await simulateReload();
+    assert.equal(reloaded.standaloneReminders.length, 1);
+
+    const stats = computePerformanceStats([daily], occs, 60, now);
+    assert.equal(stats.totalOccurrences, 58, 'Apenas as 58 ocorrências até hoje entram no denominador (futuras ficam fora)');
+    assert.equal(stats.completedTotal, 56);
+    assert.equal(stats.completedLate, 1);
+    assert.equal(stats.completedOnTime, 55);
+    assert.equal(stats.overdueNotCompleted, 2, 'Ocorrências futuras não devem contar como atrasadas');
+    assert.equal(stats.pendingTodayOnTime, 0);
+    assert.equal(stats.completionRatePercent, 97, '56/58 arredonda para 97%');
+    assert.equal(stats.activeSeriesCount, 1);
+
+    // Semana começa na Segunda-feira (2026-12-14) e termina no Domingo (2026-12-20)
+    assert.equal(stats.weekMonToSun.length, 7);
+    assert.equal(stats.weekMonToSun[0].weekdayShort, 'Seg');
+    assert.equal(stats.weekMonToSun[0].dateKey, '2026-12-14');
+    assert.equal(stats.weekMonToSun[6].weekdayShort, 'Dom');
+    assert.equal(stats.weekMonToSun[6].dateKey, '2026-12-20');
+    const todayBar = stats.weekMonToSun.find((d) => d.isToday);
+    assert.equal(todayBar?.dateKey, today);
+
+    // Bloqueio nativo ignora lembretes avulsos
+    const windows = buildBlockerWindows([], [], now);
+    assert.equal(windows.length, 0);
+  });
+
+  // --------------------------------------------------------------------------
+  // 11. Exemplos opcionais nunca ativam o bloqueio nativo do Android
+  // --------------------------------------------------------------------------
+  await test('11. Tarefas de exemplo opcionais têm isExample=true e ficam excluídas do bloqueio nativo', async () => {
+    const today = toLocalDateKey(new Date());
+    const now = localTimestamp(today, '19:30');
+    const example = buildOptionalExampleRoutine();
+    assert.ok(example.series.every((s) => s.isExample === true));
+    const windows = buildBlockerWindows(example.series, [], now);
+    assert.equal(windows.length, 0, 'Exemplos nunca devem gerar janelas de bloqueio nativo');
+  });
+
+  // --------------------------------------------------------------------------
+  // 12. Importador local .ics (TZID, UTC, semanal, EXDATE e incompatíveis)
+  // --------------------------------------------------------------------------
+  await test('12. Importador local .ics interpreta eventos recorrentes, EXDATE e relata regras incompatíveis', async () => {
+    const icsContent = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:uid-caminhada-1@avitta',
+      'SUMMARY:Caminhada fim de semana',
+      'DESCRIPTION:Parque\\, levar água',
+      'DTSTART;TZID=America/Sao_Paulo:20261218T070000',
+      'DTEND;TZID=America/Sao_Paulo:20261218T074500',
+      'RRULE:FREQ=WEEKLY;BYDAY=FR,SA',
+      'EXDATE;TZID=America/Sao_Paulo:20261219T070000',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:uid-quinzenal-2@avitta',
+      'SUMMARY:Reunião quinzenal',
+      'DTSTART:20261218T100000',
+      'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=FR',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const parsed = parseIcsCalendar(icsContent);
+    assert.equal(parsed.events.length, 1);
+    assert.equal(parsed.incompatible.length, 1);
+    assert.equal(parsed.incompatible[0].summary, 'Reunião quinzenal');
+    assert.ok(parsed.incompatible[0].reason.toLowerCase().includes('interval'));
+
+    const ev = parsed.events[0];
+    assert.equal(ev.uid, 'uid-caminhada-1@avitta');
+    assert.equal(ev.summary, 'Caminhada fim de semana');
+    assert.equal(ev.description, 'Parque, levar água');
+    assert.equal(ev.recurrenceType, 'weekly');
+    assert.deepEqual(ev.weekdays, [5, 6]);
+    assert.equal(ev.durationMinutes, 45);
+    assert.deepEqual(ev.exdates, ['2026-12-19']);
+
+    // Quando gravada como RoutineSeries, exdates exclui 19/12 mantendo 18/12 e 25/12
+    const importedSeries: RoutineSeries = {
+      id: 'ser_ics_1',
+      title: ev.summary,
+      description: ev.description,
+      startDate: ev.startDate,
+      time: ev.time,
+      durationMinutes: ev.durationMinutes,
+      priority: 'media',
+      reminderAtTime: true,
+      reminder10MinBefore: true,
+      evidenceRules: {
+        requirePhoto: true,
+        requireText: false,
+        requireMinTime: false,
+        minMinutes: 1,
+      },
+      recurrenceType: ev.recurrenceType,
+      weekdays: ev.weekdays,
+      exdates: ev.exdates,
+      icsUid: ev.uid,
+      createdAt: localTimestamp('2026-12-16', '08:00'),
+      updatedAt: localTimestamp('2026-12-16', '08:00'),
+    };
+    const occs = resolveOccurrencesInRange(
+      [importedSeries],
+      [],
+      '2026-12-18',
+      '2026-12-26',
+      localTimestamp('2026-12-16', '08:00')
+    );
+    assert.deepEqual(
+      occs.map((o) => o.scheduledDate),
+      ['2026-12-18', '2026-12-25', '2026-12-26']
+    );
+  });
+
+  // --------------------------------------------------------------------------
+  // 13. Perfil local obrigatório e detecção de campos ausentes sem apagar tarefas
+  // --------------------------------------------------------------------------
+  await test('13. Validação do perfil local detecta campos inválidos e incompletos preservando dados locais', async () => {
+    const validErrors = validateUserProfile({
+      name: 'Maria Clara',
+      phone: '(11) 98765-4321',
+      email: 'maria@exemplo.com.br',
+    });
+    assert.deepEqual(validErrors, {});
+
+    const badEmailErrors = validateUserProfile({
+      name: 'Maria Clara',
+      phone: '(11) 98765-4321',
+      email: 'email-invalido',
+    });
+    assert.ok(badEmailErrors.email);
+    assert.equal(badEmailErrors.name, undefined);
+
+    const incompleteMissing = getMissingProfileFields({
+      name: 'Maria Clara',
+      phone: '123',
+      email: '',
+      updatedAt: Date.now(),
+    });
+    assert.deepEqual(incompleteMissing, ['phone', 'email']);
   });
 
   const failed = results.filter((r) => !r.passed);

@@ -1,8 +1,9 @@
-import { AlertCircle, Camera, Clock, FileText, X } from 'lucide-react';
+import { AlertCircle, Camera, Clock, FileText, Lock, Trash2, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { SeriesInput, useAvitta } from '../context/AvittaContext';
 import {
   formatDateBR,
+  parseLocalDateKey,
   toLocalDateKey,
   WEEKDAY_NAMES_SHORT,
 } from '../domain/scheduleEngine';
@@ -14,20 +15,31 @@ import type {
 } from '../types/avitta';
 
 interface TaskFormModalProps {
+  defaultDateKey?: string;
   onClose: () => void;
   editingSeries?: RoutineSeries;
   pivotOccurrence?: ResolvedOccurrence;
 }
 
 export const TaskFormModal: React.FC<TaskFormModalProps> = ({
+  defaultDateKey,
   onClose,
   editingSeries,
   pivotOccurrence,
 }) => {
-  const { createSeries, updateSeriesWithScope, todayKey, settings } = useAvitta();
+  const {
+    createSeries,
+    updateSeriesWithScope,
+    deleteWithScope,
+    todayKey,
+    settings,
+  } = useAvitta();
 
   const initialDate =
-    pivotOccurrence?.scheduledDate ?? editingSeries?.startDate ?? todayKey;
+    pivotOccurrence?.scheduledDate ??
+    editingSeries?.startDate ??
+    defaultDateKey ??
+    todayKey;
   const initialTime =
     pivotOccurrence?.scheduledTime ?? editingSeries?.time ?? '09:00';
 
@@ -58,11 +70,12 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [recurrenceType, setRecurrenceType] = useState<RecurrenceType>(
     editingSeries?.recurrenceType ?? 'once'
   );
-  const [weekdays, setWeekdays] = useState<number[]>(
-    editingSeries?.weekdays && editingSeries.weekdays.length > 0
-      ? editingSeries.weekdays
-      : [new Date().getDay()]
-  );
+  const [weekdays, setWeekdays] = useState<number[]>(() => {
+    if (editingSeries?.weekdays && editingSeries.weekdays.length > 0) {
+      return editingSeries.weekdays;
+    }
+    return [parseLocalDateKey(initialDate).getDay()];
+  });
 
   const initialRules =
     pivotOccurrence?.evidenceRules ??
@@ -73,7 +86,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       minMinutes: 15,
     };
 
-  const [requirePhoto, setRequirePhoto] = useState(initialRules.requirePhoto);
   const [requireText, setRequireText] = useState(initialRules.requireText);
   const [requireMinTime, setRequireMinTime] = useState(
     initialRules.requireMinTime
@@ -86,6 +98,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     editingSeries!.recurrenceType !== 'once';
 
   const [editScope, setEditScope] = useState<'single' | 'future'>('single');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -103,13 +116,6 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
     if (!title.trim()) {
       setError('Informe um título para o compromisso.');
-      return;
-    }
-
-    if (!requirePhoto && !requireText && !requireMinTime) {
-      setError(
-        'Selecione pelo menos uma forma de evidência obrigatória (foto, observação ou tempo mínimo).'
-      );
       return;
     }
 
@@ -138,7 +144,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       reminderAtTime,
       reminder10MinBefore,
       evidenceRules: {
-        requirePhoto,
+        requirePhoto: true, // Regra obrigatória central do AVITTA
         requireText,
         requireMinTime,
         minMinutes: Number(minMinutes) || 1,
@@ -169,18 +175,34 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     }
   };
 
+  const handleDelete = async (scope: 'single' | 'future' | 'all') => {
+    if (!editingSeries || saving) return;
+    setSaving(true);
+    try {
+      await deleteWithScope(editingSeries.id, scope, pivotOccurrence);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Erro ao excluir compromisso.'
+      );
+      setConfirmDeleteOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="task-modal-title"
     >
-      <div className="w-full sm:max-w-lg bg-[#1A1C21] border border-[#353941] rounded-t-3xl sm:rounded-3xl max-h-[92dvh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#2A2D34] shrink-0">
+      <div className="w-full sm:max-w-lg bg-[#111111] border border-[#353941] rounded-t-3xl sm:rounded-3xl max-h-[92dvh] flex flex-col overflow-hidden text-[#FFFFFF]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[#353941] shrink-0">
           <h2
             id="task-modal-title"
-            className="font-display font-extrabold text-lg text-white"
+            className="font-display font-extrabold text-lg text-[#FFFFFF]"
           >
             {editingSeries ? 'Editar compromisso' : 'Novo compromisso'}
           </h2>
@@ -188,7 +210,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-[#22252B] hover:bg-[#353941] text-[#C4CAD4] flex items-center justify-center"
+            className="min-h-[48px] min-w-[48px] rounded-2xl bg-[#353941] text-[#FFFFFF] flex items-center justify-center"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -197,17 +219,17 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
         <form onSubmit={handleSubmit} className="overflow-y-auto px-5 py-4 space-y-5">
           {isRecurringEdit && (
             <div className="bg-[#353941] rounded-2xl p-3.5 space-y-2">
-              <p className="text-xs font-semibold text-[#D7FF3F]">
+              <p className="text-xs font-bold text-[#D7FF3F]">
                 Compromisso recorrente — o que deseja alterar?
               </p>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setEditScope('single')}
-                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  className={`min-h-[48px] px-3 py-2 rounded-xl text-xs font-bold transition-colors ${
                     editScope === 'single'
                       ? 'bg-[#D7FF3F] text-[#111111]'
-                      : 'bg-[#22252B] text-white'
+                      : 'bg-[#25282E] text-[#FFFFFF]'
                   }`}
                 >
                   Só esta ocorrência
@@ -215,10 +237,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditScope('future')}
-                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  className={`min-h-[48px] px-3 py-2 rounded-xl text-xs font-bold transition-colors ${
                     editScope === 'future'
                       ? 'bg-[#D7FF3F] text-[#111111]'
-                      : 'bg-[#22252B] text-white'
+                      : 'bg-[#25282E] text-[#FFFFFF]'
                   }`}
                 >
                   Esta e as próximas
@@ -228,7 +250,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
           )}
 
           <div className="space-y-1.5">
-            <label htmlFor="task-title" className="block text-xs font-semibold text-[#C4CAD4]">
+            <label htmlFor="task-title" className="block text-xs font-bold text-[#FFFFFF]">
               O que você decidiu fazer?
             </label>
             <input
@@ -236,14 +258,14 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Ex.: Caminhada, Estudar módulo 2, Beber água"
-              className="w-full min-h-[46px] rounded-xl bg-[#22252B] border border-[#353941] focus:border-[#D7FF3F] focus:outline-none px-3.5 text-sm text-white placeholder:text-[#7B8494]"
+              placeholder="Ex.: Caminhada, Estudar módulo 2, Medicação"
+              className="w-full min-h-[48px] rounded-2xl bg-[#25282E] border border-[#4B515C] focus:border-[#D7FF3F] focus:outline-none px-4 text-sm text-[#FFFFFF] placeholder:text-[#8E95A2]"
               required
             />
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="task-desc" className="block text-xs font-semibold text-[#C4CAD4]">
+            <label htmlFor="task-desc" className="block text-xs font-bold text-[#FFFFFF]">
               Descrição (opcional)
             </label>
             <textarea
@@ -252,13 +274,13 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Detalhes ou critério pessoal para cumprir bem"
-              className="w-full rounded-xl bg-[#22252B] border border-[#353941] focus:border-[#D7FF3F] focus:outline-none p-3 text-sm text-white placeholder:text-[#7B8494]"
+              className="w-full rounded-2xl bg-[#25282E] border border-[#4B515C] focus:border-[#D7FF3F] focus:outline-none p-3.5 text-sm text-[#FFFFFF] placeholder:text-[#8E95A2]"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label htmlFor="task-date" className="block text-xs font-semibold text-[#C4CAD4]">
+              <label htmlFor="task-date" className="block text-xs font-bold text-[#FFFFFF]">
                 Data ({formatDateBR(startDate)})
               </label>
               <input
@@ -266,13 +288,13 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full min-h-[46px] rounded-xl bg-[#22252B] border border-[#353941] focus:border-[#D7FF3F] focus:outline-none px-3 text-sm text-white tabular-nums"
+                className="w-full min-h-[48px] rounded-2xl bg-[#25282E] border border-[#4B515C] focus:border-[#D7FF3F] focus:outline-none px-3 text-sm text-[#FFFFFF] tabular-nums"
                 required
               />
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="task-time" className="block text-xs font-semibold text-[#C4CAD4]">
+              <label htmlFor="task-time" className="block text-xs font-bold text-[#FFFFFF]">
                 Horário (24h)
               </label>
               <input
@@ -280,16 +302,16 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 type="time"
                 value={time}
                 onChange={(e) => setTime(e.target.value)}
-                className="w-full min-h-[46px] rounded-xl bg-[#22252B] border border-[#353941] focus:border-[#D7FF3F] focus:outline-none px-3 text-sm text-white tabular-nums"
+                className="w-full min-h-[48px] rounded-2xl bg-[#25282E] border border-[#4B515C] focus:border-[#D7FF3F] focus:outline-none px-3 text-sm text-[#FFFFFF] tabular-nums"
                 required
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label htmlFor="task-duration" className="block text-xs font-semibold text-[#C4CAD4]">
-                Duração prevista (min)
+              <label htmlFor="task-duration" className="block text-xs font-bold text-[#FFFFFF]">
+                Duração prevista (1 a 720 min)
               </label>
               <input
                 id="task-duration"
@@ -298,24 +320,22 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 max={720}
                 value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                className="w-full min-h-[46px] rounded-xl bg-[#22252B] border border-[#353941] focus:border-[#D7FF3F] focus:outline-none px-3 text-sm text-white tabular-nums"
+                className="w-full min-h-[48px] rounded-2xl bg-[#25282E] border border-[#4B515C] focus:border-[#D7FF3F] focus:outline-none px-3.5 text-sm text-[#FFFFFF] tabular-nums"
               />
             </div>
 
             <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-[#C4CAD4]">
-                Prioridade
-              </span>
+              <span className="block text-xs font-bold text-[#FFFFFF]">Prioridade</span>
               <div className="grid grid-cols-3 gap-1.5">
                 {(['alta', 'media', 'baixa'] as PriorityLevel[]).map((p) => (
                   <button
                     key={p}
                     type="button"
                     onClick={() => setPriority(p)}
-                    className={`min-h-[46px] rounded-xl text-xs font-semibold capitalize transition-colors ${
+                    className={`min-h-[48px] rounded-2xl text-xs font-bold capitalize transition-colors ${
                       priority === p
                         ? 'bg-[#D7FF3F] text-[#111111]'
-                        : 'bg-[#22252B] text-[#C4CAD4] hover:text-white'
+                        : 'bg-[#353941] text-[#FFFFFF]'
                     }`}
                   >
                     {p === 'media' ? 'Média' : p.charAt(0).toUpperCase() + p.slice(1)}
@@ -327,9 +347,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
           {(!isRecurringEdit || editScope === 'future') && (
             <div className="bg-[#353941] rounded-2xl p-4 space-y-3">
-              <span className="block text-xs font-semibold text-white">
-                Repetição
-              </span>
+              <span className="block text-xs font-bold text-[#FFFFFF]">Repetição</span>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -342,10 +360,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setRecurrenceType(opt.id)}
-                    className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold transition-colors ${
+                    className={`min-h-[48px] px-2 rounded-xl text-xs font-bold transition-colors ${
                       recurrenceType === opt.id
                         ? 'bg-[#D7FF3F] text-[#111111]'
-                        : 'bg-[#22252B] text-[#C4CAD4] hover:text-white'
+                        : 'bg-[#25282E] text-[#FFFFFF]'
                     }`}
                   >
                     {opt.label}
@@ -355,10 +373,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
               {recurrenceType === 'weekly' && (
                 <div className="pt-1 space-y-2">
-                  <span className="block text-xs text-[#C4CAD4]">
+                  <span className="block text-xs text-[#B8BEC8]">
                     Escolha os dias da semana:
                   </span>
-                  <div className="grid grid-cols-7 gap-1.5">
+                  <div className="grid grid-cols-7 gap-1">
                     {WEEKDAY_NAMES_SHORT.map((name, idx) => {
                       const active = weekdays.includes(idx);
                       return (
@@ -367,10 +385,10 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                           type="button"
                           onClick={() => toggleWeekday(idx)}
                           aria-pressed={active}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-colors ${
+                          className={`min-h-[48px] rounded-xl text-xs font-extrabold transition-colors ${
                             active
                               ? 'bg-[#D7FF3F] text-[#111111]'
-                              : 'bg-[#22252B] text-[#A8B0BC] hover:text-white'
+                              : 'bg-[#25282E] text-[#B8BEC8]'
                           }`}
                         >
                           {name}
@@ -383,42 +401,37 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             </div>
           )}
 
+          {/* Evidência obrigatória (Foto travada por regra central) */}
           <div className="bg-[#353941] rounded-2xl p-4 space-y-3">
             <div>
-              <span className="block text-xs font-semibold text-white">
-                Evidência obrigatória (selecione ao menos 1)
+              <span className="block text-xs font-bold text-[#FFFFFF]">
+                Comprovação para concluir
               </span>
-              <span className="block text-[11px] text-[#C4CAD4] mt-0.5">
-                Nenhuma tarefa poderá ser concluída sem cumprir todas as opções marcadas.
+              <span className="block text-[11px] text-[#B8BEC8] mt-0.5">
+                A foto pela câmera é sempre obrigatória no AVITTA e não pode ser desativada.
               </span>
             </div>
 
             <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => setRequirePhoto((v) => !v)}
-                aria-pressed={requirePhoto}
-                className={`w-full min-h-[46px] px-3.5 rounded-xl flex items-center justify-between text-sm font-medium transition-colors ${
-                  requirePhoto
-                    ? 'bg-[#D7FF3F] text-[#111111] font-bold'
-                    : 'bg-[#22252B] text-[#C4CAD4]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Camera className="w-4 h-4" aria-hidden="true" />
+              <div className="w-full min-h-[48px] px-3.5 rounded-xl bg-[#25282E] border border-[#D7FF3F]/40 flex items-center justify-between text-sm">
+                <span className="flex items-center gap-2.5 font-bold text-[#FFFFFF]">
+                  <Camera className="w-4 h-4 text-[#D7FF3F]" aria-hidden="true" />
                   Foto pela câmera
                 </span>
-                <span className="text-xs">{requirePhoto ? 'Obrigatória' : 'Opcional'}</span>
-              </button>
+                <span className="flex items-center gap-1 text-xs font-extrabold text-[#D7FF3F]">
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Obrigatória
+                </span>
+              </div>
 
               <button
                 type="button"
                 onClick={() => setRequireText((v) => !v)}
                 aria-pressed={requireText}
-                className={`w-full min-h-[46px] px-3.5 rounded-xl flex items-center justify-between text-sm font-medium transition-colors ${
+                className={`w-full min-h-[48px] px-3.5 rounded-xl flex items-center justify-between text-sm font-semibold transition-colors ${
                   requireText
-                    ? 'bg-[#D7FF3F] text-[#111111] font-bold'
-                    : 'bg-[#22252B] text-[#C4CAD4]'
+                    ? 'bg-[#D7FF3F] text-[#111111] font-extrabold'
+                    : 'bg-[#25282E] text-[#FFFFFF]'
                 }`}
               >
                 <span className="flex items-center gap-2.5">
@@ -428,15 +441,15 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 <span className="text-xs">{requireText ? 'Obrigatória' : 'Opcional'}</span>
               </button>
 
-              <div className="bg-[#22252B] rounded-xl p-2 space-y-2">
+              <div className="bg-[#25282E] rounded-xl p-2 space-y-2">
                 <button
                   type="button"
                   onClick={() => setRequireMinTime((v) => !v)}
                   aria-pressed={requireMinTime}
-                  className={`w-full min-h-[44px] px-3 rounded-lg flex items-center justify-between text-sm font-medium transition-colors ${
+                  className={`w-full min-h-[48px] px-3 rounded-lg flex items-center justify-between text-sm font-semibold transition-colors ${
                     requireMinTime
-                      ? 'bg-[#D7FF3F] text-[#111111] font-bold'
-                      : 'text-[#C4CAD4]'
+                      ? 'bg-[#D7FF3F] text-[#111111] font-extrabold'
+                      : 'text-[#FFFFFF]'
                   }`}
                 >
                   <span className="flex items-center gap-2.5">
@@ -450,7 +463,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
                 {requireMinTime && (
                   <div className="flex items-center justify-between px-2 pb-1 gap-3">
-                    <label htmlFor="min-time-input" className="text-xs text-[#C4CAD4]">
+                    <label htmlFor="min-time-input" className="text-xs text-[#B8BEC8]">
                       Mínimo de minutos:
                     </label>
                     <input
@@ -460,7 +473,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                       max={720}
                       value={minMinutes}
                       onChange={(e) => setMinMinutes(Number(e.target.value))}
-                      className="w-24 min-h-[44px] rounded-lg bg-[#1A1C21] border border-[#353941] px-3 text-sm text-white tabular-nums text-right"
+                      className="w-24 min-h-[44px] rounded-xl bg-[#111111] border border-[#4B515C] px-3 text-sm text-[#FFFFFF] tabular-nums text-right"
                     />
                   </div>
                 )}
@@ -469,11 +482,11 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
           </div>
 
           <div className="bg-[#353941] rounded-2xl p-4 space-y-2.5">
-            <span className="block text-xs font-semibold text-white">
+            <span className="block text-xs font-bold text-[#FFFFFF]">
               Lembretes no aplicativo
             </span>
-            <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm text-[#E2E6ED]">No horário programado</span>
+            <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-sm text-[#FFFFFF]">No horário programado</span>
               <input
                 type="checkbox"
                 checked={reminderAtTime}
@@ -481,8 +494,8 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                 className="w-5 h-5 accent-[#D7FF3F]"
               />
             </label>
-            <label className="min-h-[44px] flex items-center justify-between gap-3 cursor-pointer">
-              <span className="text-sm text-[#E2E6ED]">10 minutos antes</span>
+            <label className="min-h-[48px] flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-sm text-[#FFFFFF]">10 minutos antes</span>
               <input
                 type="checkbox"
                 checked={reminder10MinBefore}
@@ -502,24 +515,93 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             </div>
           )}
 
-          <div className="pt-2 pb-safe flex items-center gap-3">
+          <div className="pt-1 flex items-center gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 min-h-[48px] rounded-2xl bg-[#22252B] hover:bg-[#353941] text-white font-semibold text-sm"
+              className="flex-1 min-h-[50px] rounded-2xl bg-[#353941] text-[#FFFFFF] font-semibold text-sm"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="flex-1 min-h-[48px] rounded-2xl bg-[#D7FF3F] hover:bg-[#c8f030] text-[#111111] font-bold text-sm disabled:opacity-60"
+              className="flex-1 min-h-[50px] rounded-2xl bg-[#D7FF3F] text-[#111111] font-extrabold text-sm disabled:opacity-60"
             >
               {saving ? 'Salvando...' : editingSeries ? 'Salvar alterações' : 'Criar compromisso'}
             </button>
           </div>
+
+          {editingSeries && (
+            <div className="pt-1 pb-safe border-t border-[#353941]">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="w-full min-h-[48px] rounded-2xl bg-[#25282E] text-red-300 font-bold text-xs flex items-center justify-center gap-2"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                Excluir compromisso
+              </button>
+            </div>
+          )}
         </form>
       </div>
+
+      {/* Confirmação de exclusão separada */}
+      {confirmDeleteOpen && editingSeries && (
+        <div
+          className="fixed inset-0 z-60 bg-black/80 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar exclusão"
+        >
+          <div className="w-full max-w-sm bg-[#353941] rounded-3xl p-5 space-y-4 text-[#FFFFFF]">
+            <h3 className="font-display font-extrabold text-base">
+              Excluir “{editingSeries.title}”?
+            </h3>
+            <p className="text-xs text-[#B8BEC8]">
+              O histórico de conclusões já registradas permanece preservado.
+            </p>
+            <div className="space-y-2">
+              {pivotOccurrence && editingSeries.recurrenceType !== 'once' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleDelete('single')}
+                    className="w-full min-h-[48px] rounded-2xl bg-[#25282E] text-[#FFFFFF] font-bold text-xs"
+                  >
+                    Excluir só esta ocorrência ({formatDateBR(pivotOccurrence.scheduledDate)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleDelete('future')}
+                    className="w-full min-h-[48px] rounded-2xl bg-[#25282E] text-red-300 font-bold text-xs"
+                  >
+                    Excluir esta e as próximas
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleDelete('all')}
+                className="w-full min-h-[48px] rounded-2xl bg-red-600 text-[#FFFFFF] font-extrabold text-xs"
+              >
+                Excluir série completa
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="w-full min-h-[48px] rounded-2xl bg-[#111111] text-[#FFFFFF] font-semibold text-xs"
+              >
+                Voltar sem excluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
