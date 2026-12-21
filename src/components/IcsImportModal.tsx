@@ -32,6 +32,40 @@ export const IcsImportModal: React.FC<IcsImportModalProps> = ({ onClose }) => {
   const [importing, setImporting] = useState(false);
   const [summaryMsg, setSummaryMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [secretUrl, setSecretUrl] = useState('');
+  const [loadingUrl, setLoadingUrl] = useState(false);
+
+  const applyParsed = (content: string) => {
+    const parsed = parseIcsCalendar(content);
+    setParseResult(parsed);
+    setRows(parsed.events.map((ev) => {
+      const isDup = Boolean(ev.uid && existingUids.has(ev.uid));
+      return { parsed: ev, selected: !isDup, mode: 'task' as const, isDuplicate: isDup };
+    }));
+  };
+
+  const handleSecretUrl = async () => {
+    const url = secretUrl.trim();
+    setErrorMsg(null); setSummaryMsg(null);
+    let parsedUrl: URL;
+    try { parsedUrl = new URL(url); } catch { setErrorMsg('Cole o endereço secreto completo da sua agenda.'); return; }
+    if (parsedUrl.protocol !== 'https:' || !parsedUrl.pathname.endsWith('.ics')) {
+      setErrorMsg('Esse endereço não parece o endereço secreto no formato iCal. Confira e tente de novo.'); return;
+    }
+    setLoadingUrl(true);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Não foi possível ler a agenda por esse endereço.');
+      const content = await res.text();
+      if (!content.includes('BEGIN:VCALENDAR')) throw new Error('Esse endereço não retornou uma agenda válida.');
+      // O link secreto fica somente neste aparelho, para atualizar depois.
+      try { localStorage.setItem('avitta-secret-ical-url', url); } catch { /* sem armazenamento */ }
+      setFileName('Agenda do Google (link secreto)');
+      applyParsed(content);
+    } catch {
+      setErrorMsg('O navegador não conseguiu ler esse endereço direto. Tente de novo; se continuar, importe o arquivo .ics abaixo.');
+    } finally { setLoadingUrl(false); }
+  };
 
   const existingUids = useMemo(
     () => new Set(series.map((s) => s.icsUid).filter((u): u is string => Boolean(u))),
@@ -49,19 +83,7 @@ export const IcsImportModal: React.FC<IcsImportModalProps> = ({ onClose }) => {
 
     try {
       const content = await file.text();
-      const parsed = parseIcsCalendar(content);
-      setParseResult(parsed);
-      setRows(
-        parsed.events.map((ev) => {
-          const isDup = Boolean(ev.uid && existingUids.has(ev.uid));
-          return {
-            parsed: ev,
-            selected: !isDup,
-            mode: 'task',
-            isDuplicate: isDup,
-          };
-        })
-      );
+      applyParsed(content);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Não foi possível ler o arquivo .ics.'
@@ -130,10 +152,10 @@ export const IcsImportModal: React.FC<IcsImportModalProps> = ({ onClose }) => {
               id="ics-import-title"
               className="font-display font-extrabold text-lg text-[#FFFFFF]"
             >
-              Importar agenda local (.ics)
+              Conectar minha agenda
             </h2>
             <p className="text-xs text-[#B8BEC8]">
-              Importação pontual no aparelho · não altera sua agenda externa
+              Somente leitura · não altera sua agenda
             </p>
           </div>
           <button
@@ -150,8 +172,17 @@ export const IcsImportModal: React.FC<IcsImportModalProps> = ({ onClose }) => {
           <div className="rounded-2xl bg-[#353941] p-3.5 flex items-start gap-2.5 text-xs text-[#B8BEC8]">
             <Info className="w-4 h-4 text-[#D7FF3F] shrink-0 mt-0.5" aria-hidden="true" />
             <p className="leading-relaxed">
-              Escolha um arquivo <b>.ics</b> exportado do seu calendário. Esta é uma importação local pontual (não é sincronização automática contínua). Você escolhe o que entra como <b>Compromisso com foto</b> ou como <b>Lembrete avulso</b>.
+              Cole o <b>endereço secreto</b> da sua agenda do Google e o AVITTA lê seus compromissos, somente leitura. Para copiar: abra <b>calendar.google.com</b>, toque na engrenagem, depois em <b>Configurações</b>, clique no nome do seu calendário, role até <b>Integrar agenda</b> e copie o <b>Endereço secreto no formato iCal</b>. Esse link é como uma senha da agenda: não compartilhe com ninguém. Ele fica guardado somente neste aparelho.
             </p>
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="secret-ical-url" className="text-xs font-bold text-[#FFFFFF]">Endereço secreto da agenda</label>
+            <input id="secret-ical-url" type="url" inputMode="url" autoComplete="off" value={secretUrl} onChange={(e) => setSecretUrl(e.target.value)} placeholder="Cole aqui o endereço secreto" className="w-full min-h-[52px] rounded-2xl bg-[#25282E] border border-[#353941] px-4 text-sm text-[#FFFFFF] placeholder:text-[#8E95A2]" />
+            <button type="button" disabled={loadingUrl || !secretUrl.trim()} onClick={() => void handleSecretUrl()} className="w-full min-h-[52px] rounded-2xl bg-[#D7FF3F] text-[#111111] font-extrabold text-sm disabled:opacity-50">
+              {loadingUrl ? 'Lendo sua agenda...' : 'Ler minha agenda'}
+            </button>
+            <p className="text-[11px] text-[#8E95A2]">Ou, se preferir, importe um arquivo .ics:</p>
           </div>
 
           <input
